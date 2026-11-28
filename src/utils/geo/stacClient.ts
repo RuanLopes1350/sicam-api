@@ -130,15 +130,44 @@ export function extractMgrsTile(item: StacItemRaw): string {
 	return item.id;
 }
 
+const ESA_BOA_OFFSET_ACTIVATION_MS = Date.parse('2022-01-25T00:00:00Z');
+
+export function extractProcessingBaseline(item: StacItemRaw): string | null {
+	const rawBaseline = item.properties['s2:processing_baseline'];
+	if (typeof rawBaseline === 'string' && rawBaseline.trim().length > 0) {
+		return rawBaseline.trim();
+	}
+	if (typeof rawBaseline === 'number' && Number.isFinite(rawBaseline)) {
+		return rawBaseline.toFixed(2).padStart(5, '0');
+	}
+
+	// Fallback oficial ESA no ID do produto/granule (ex.: _N0513_ -> "05.13")
+	const idMatch = /_N(\d{2})(\d{2})_/i.exec(item.id);
+	if (idMatch?.[1] && idMatch?.[2]) {
+		return `${idMatch[1]}.${idMatch[2]}`;
+	}
+
+	return null;
+}
+
+export function isPostBoaOffsetSentinel2Date(item: StacItemRaw): boolean {
+	if (!/^S2[A-C]_/i.test(item.id)) {
+		return false;
+	}
+	const dtRaw = item.properties.datetime;
+	if (typeof dtRaw !== 'string') {
+		return false;
+	}
+	const dtMs = Date.parse(dtRaw);
+	return Number.isFinite(dtMs) && dtMs >= ESA_BOA_OFFSET_ACTIVATION_MS;
+}
+
 // Spec Seção 3.2: Detecta deterministicamente se o offset radiométrico BOA (+1000 / -0.1) aplica-se à cena
 export function detectBoaOffsetApplied(item: StacItemRaw, provider: StacProvider): {
 	processingBaseline: string | null;
 	boaOffsetApplied: boolean;
 } {
-	const rawBaseline = item.properties['s2:processing_baseline'];
-	const processingBaseline =
-		typeof rawBaseline === 'string' && rawBaseline.trim().length > 0 ? rawBaseline.trim() : null;
-
+	const processingBaseline = extractProcessingBaseline(item);
 	const baselineNum =
 		processingBaseline !== null ? Number.parseFloat(processingBaseline) : Number.NaN;
 
@@ -163,7 +192,11 @@ export function detectBoaOffsetApplied(item: StacItemRaw, provider: StacProvider
 		}
 	}
 
-	if (Number.isFinite(baselineNum) && baselineNum >= 4.0) {
+	if (Number.isFinite(baselineNum)) {
+		return { processingBaseline, boaOffsetApplied: baselineNum >= 4.0 };
+	}
+
+	if (provider === 'inpe_bdc' && isPostBoaOffsetSentinel2Date(item)) {
 		return { processingBaseline, boaOffsetApplied: true };
 	}
 
