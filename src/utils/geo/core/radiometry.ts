@@ -1,7 +1,13 @@
 import type { StacProvider } from '../../../config/db/schema/enums.js';
 import { assertSafeWhitelistedUrl } from '../../helpers/antiSsrfHttp.js';
 import { DomainError } from '../../helpers/domainError.js';
-import { STAC_PROVIDER_CONFIG, type StacAssetRaw, type StacItemRaw } from '../stacClient.js';
+import {
+	extractProcessingBaseline,
+	isPostBoaOffsetSentinel2Date,
+	STAC_PROVIDER_CONFIG,
+	type StacAssetRaw,
+	type StacItemRaw,
+} from '../stacClient.js';
 
 export type OpticalBandName = 'BLUE' | 'GREEN' | 'RED' | 'NIR';
 export type LogicalBandName = OpticalBandName | 'SCL';
@@ -87,18 +93,11 @@ export function resolveOpticalRadiometry(
 			? bandMeta.scale
 			: 0.0001;
 
-	// Prioridade 1 — INPE Brazil Data Cube padronizado por fator 10000 (offset = 0)
-	if (provider === 'inpe_bdc') {
-		return {
-			scale,
-			offsetFinal: 0,
-			nodataValues,
-			boaOffsetApplied: false,
-			source: 'inpe_bdc_default',
-		};
-	}
+	const processingBaseline = extractProcessingBaseline(item);
+	const baselineNum =
+		processingBaseline !== null ? Number.parseFloat(processingBaseline) : Number.NaN;
 
-	// Prioridade 2 — Flag explícita earthsearch:boa_offset_applied (evita dupla subtração quando raster:bands mantém offset=-0.1 estático)
+	// Prioridade 1 — Flag explícita earthsearch:boa_offset_applied (evita dupla subtração quando raster:bands mantém offset=-0.1 estático)
 	const earthSearchFlag = item.properties['earthsearch:boa_offset_applied'];
 	if (earthSearchFlag === true) {
 		return {
@@ -110,11 +109,6 @@ export function resolveOpticalRadiometry(
 		};
 	}
 	if (earthSearchFlag === false) {
-		const rawBaseline = item.properties['s2:processing_baseline'];
-		const baselineNum =
-			rawBaseline !== undefined && rawBaseline !== null
-				? Number.parseFloat(String(rawBaseline))
-				: Number.NaN;
 		if (Number.isFinite(baselineNum) && baselineNum >= 4.0) {
 			const fallbackOffset =
 				typeof bandMeta?.offset === 'number' && bandMeta.offset < 0
@@ -137,7 +131,7 @@ export function resolveOpticalRadiometry(
 		};
 	}
 
-	// Prioridade 3 — Metadado explícito raster:bands (quando não há flag earthsearch:boa_offset_applied)
+	// Prioridade 2 — Metadado explícito raster:bands (quando não há flag earthsearch:boa_offset_applied)
 	if (typeof bandMeta?.scale === 'number' && typeof bandMeta?.offset === 'number') {
 		return {
 			scale: bandMeta.scale,
@@ -148,20 +142,36 @@ export function resolveOpticalRadiometry(
 		};
 	}
 
-	// Prioridade 4 — s2:processing_baseline >= 4.00
-	const rawBaseline = item.properties['s2:processing_baseline'];
-	if (rawBaseline !== undefined && rawBaseline !== null) {
-		const baselineNum = Number.parseFloat(String(rawBaseline));
-		if (Number.isFinite(baselineNum)) {
-			const hasOffset = baselineNum >= 4.0;
+	// Prioridade 3 — Processing Baseline >= 4.00 (propriedade s2:processing_baseline ou token _NXXXX_ no ID ESA)
+	if (Number.isFinite(baselineNum)) {
+		const hasOffset = baselineNum >= 4.0;
+		return {
+			scale,
+			offsetFinal: hasOffset ? -1000 * scale : 0,
+			nodataValues,
+			boaOffsetApplied: hasOffset,
+			source: 'processing_baseline',
+		};
+	}
+
+	// Prioridade 4 — Fallback temporal para INPE BDC (pós-ativação do offset ESA em 2022-01-25 vs legado sem offset)
+	if (provider === 'inpe_bdc') {
+		if (isPostBoaOffsetSentinel2Date(item)) {
 			return {
 				scale,
-				offsetFinal: hasOffset ? -1000 * scale : 0,
+				offsetFinal: -1000 * scale,
 				nodataValues,
-				boaOffsetApplied: hasOffset,
+				boaOffsetApplied: true,
 				source: 'processing_baseline',
 			};
 		}
+		return {
+			scale,
+			offsetFinal: 0,
+			nodataValues,
+			boaOffsetApplied: false,
+			source: 'inpe_bdc_default',
+		};
 	}
 
 	// Fallback seguro

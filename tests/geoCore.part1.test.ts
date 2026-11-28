@@ -17,7 +17,11 @@ import {
 	utmToRow,
 } from '../src/utils/geo/core/index.js';
 import { INPE_BDC_ALBERS_CODE, projectCoords } from '../src/utils/geo/projRegistry.js';
-import type { StacItemRaw } from '../src/utils/geo/stacClient.js';
+import {
+	detectBoaOffsetApplied,
+	extractProcessingBaseline,
+	type StacItemRaw,
+} from '../src/utils/geo/stacClient.js';
 import { DomainError } from '../src/utils/helpers/domainError.js';
 import type { AoiPolygonGeoJson } from '../src/utils/validation/caseValidation.js';
 
@@ -366,6 +370,124 @@ describe('Task API-06 — Motor Científico geo-core Parte 1', () => {
 			expect(result.metrics.deforestationPixels).toBe(0);
 			expect(result.metrics.degradationPixels).toBe(0);
 			expect(result.metrics.stablePixels).toBe(n);
+		});
+
+		it('deve detectar Baseline 04+/05+ no INPE BDC via ID (_N0513_) e data pós-2022 e zerar falsos positivos cruzados AWS × INPE (caso CI-2026-000076)', () => {
+			// T0: AWS Earth Search com earthsearch:boa_offset_applied=true (DNs já compensados no ativo COG)
+			const t0AwsItem = makeItem({
+				id: 'S2B_20LRL_20201103_1_L2A',
+				properties: {
+					datetime: '2020-11-03T14:26:16.231Z',
+					's2:processing_baseline': '05.00',
+					'earthsearch:boa_offset_applied': true,
+				},
+				assets: {
+					blue: { href: 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/b02.tif' },
+					green: { href: 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/b03.tif' },
+					red: {
+						href: 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/b04.tif',
+						'raster:bands': [{ scale: 0.0001, offset: -0.1, nodata: 0 }],
+					},
+					nir: {
+						href: 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/b08.tif',
+						'raster:bands': [{ scale: 0.0001, offset: -0.1, nodata: 0 }],
+					},
+					scl: { href: 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/scl.tif' },
+				},
+			});
+
+			// T1: INPE BDC S2_L2A-1 PB 05.13 sem s2:processing_baseline explícito nem offset em raster:bands
+			const t1InpeN0513Item: StacItemRaw = {
+				id: 'S2C_MSIL2A_20261122T141801_N0513_R010_T20LRL_20261122T173604',
+				collection: 'S2_L2A-1',
+				properties: {
+					datetime: '2026-11-22T14:18:01.000Z',
+				},
+				assets: {
+					B02: { href: 'https://data.inpe.br/bdc/b02.tif' },
+					B03: { href: 'https://data.inpe.br/bdc/b03.tif' },
+					B04: { href: 'https://data.inpe.br/bdc/b04.tif', 'raster:bands': [{ scale: 0.0001, nodata: 0 }] },
+					B08: { href: 'https://data.inpe.br/bdc/b08.tif', 'raster:bands': [{ scale: 0.0001, nodata: 0 }] },
+					SCL: { href: 'https://data.inpe.br/bdc/scl.tif' },
+				},
+			};
+
+			expect(extractProcessingBaseline(t1InpeN0513Item)).toBe('05.13');
+			expect(detectBoaOffsetApplied(t1InpeN0513Item, 'inpe_bdc')).toEqual({
+				processingBaseline: '05.13',
+				boaOffsetApplied: true,
+			});
+
+			const calT1Red = resolveOpticalRadiometry(t1InpeN0513Item, 'inpe_bdc', 'RED');
+			const calT1Nir = resolveOpticalRadiometry(t1InpeN0513Item, 'inpe_bdc', 'NIR');
+			expect(calT1Red.source).toBe('processing_baseline');
+			expect(calT1Red.boaOffsetApplied).toBe(true);
+			expect(calT1Red.offsetFinal).toBeCloseTo(-0.1, 6);
+			expect(calT1Nir.offsetFinal).toBeCloseTo(-0.1, 6);
+
+			const calT0Red = resolveOpticalRadiometry(t0AwsItem, 'aws_earth_search', 'RED');
+			const calT0Nir = resolveOpticalRadiometry(t0AwsItem, 'aws_earth_search', 'NIR');
+
+			// Floresta intacta: T0 (AWS compensado) DN_RED=250, DN_NIR=3500; T1 (INPE N0513 com +1000 BOA) DN_RED=1250, DN_NIR=4500
+			const rhoRed0 = dnToBoaReflectance(250, calT0Red);
+			const rhoNir0 = dnToBoaReflectance(3500, calT0Nir);
+			const rhoRed1 = dnToBoaReflectance(1250, calT1Red);
+			const rhoNir1 = dnToBoaReflectance(4500, calT1Nir);
+			expect(rhoRed0).toBeCloseTo(0.025, 5);
+			expect(rhoNir0).toBeCloseTo(0.35, 5);
+			expect(rhoRed1).toBeCloseTo(0.025, 5);
+			expect(rhoNir1).toBeCloseTo(0.35, 5);
+
+			const n = 50;
+			const crossResult = classifyMultitemporalNdvi({
+				t0: {
+					red: new Float32Array(n).fill(rhoRed0),
+					nir: new Float32Array(n).fill(rhoNir0),
+					scl: new Uint8Array(n).fill(4),
+				},
+				t1: {
+					red: new Float32Array(n).fill(rhoRed1),
+					nir: new Float32Array(n).fill(rhoNir1),
+					scl: new Uint8Array(n).fill(4),
+				},
+				aoiMask: new Uint8Array(n).fill(1),
+				algorithmParams: ANALYSIS_PRESETS.TECHNICAL_STANDARD,
+			});
+
+			expect(crossResult.deltaNdvi[0]).toBeCloseTo(0, 5);
+			expect(crossResult.metrics.deforestationPixels).toBe(0);
+			expect(crossResult.metrics.degradationPixels).toBe(0);
+			expect(crossResult.metrics.stablePixels).toBe(n);
+
+			// INPE BDC pré-2022 (_N0214_) deve manter offset = 0
+			const t0InpePre2022: StacItemRaw = {
+				...t1InpeN0513Item,
+				id: 'S2A_MSIL2A_20201103T142616_N0214_R010_T20LRL_20201103T170000',
+				properties: { datetime: '2020-11-03T14:26:16.000Z' },
+			};
+			const calPre2022 = resolveOpticalRadiometry(t0InpePre2022, 'inpe_bdc', 'RED');
+			expect(calPre2022.boaOffsetApplied).toBe(false);
+			expect(calPre2022.offsetFinal).toBe(0);
+			expect(calPre2022.source).toBe('processing_baseline');
+
+			// INPE BDC S2 pós-2022 sem token _NXXXX_ nem s2:processing_baseline usa fallback temporal >= 2022-01-25
+			const t1InpePost2022NoBaselineToken: StacItemRaw = {
+				...t1InpeN0513Item,
+				id: 'S2C_T20LRL_20261122',
+				properties: { datetime: '2026-11-22T14:18:01.000Z' },
+			};
+			expect(extractProcessingBaseline(t1InpePost2022NoBaselineToken)).toBeNull();
+			expect(detectBoaOffsetApplied(t1InpePost2022NoBaselineToken, 'inpe_bdc')).toEqual({
+				processingBaseline: null,
+				boaOffsetApplied: true,
+			});
+			const calPost2022Temporal = resolveOpticalRadiometry(
+				t1InpePost2022NoBaselineToken,
+				'inpe_bdc',
+				'RED',
+			);
+			expect(calPost2022Temporal.boaOffsetApplied).toBe(true);
+			expect(calPost2022Temporal.offsetFinal).toBeCloseTo(-0.1, 6);
 		});
 
 		it('deve rejeitar asset de banda ausente ou com domínio fora da whitelist Anti-SSRF', () => {
