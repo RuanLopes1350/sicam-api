@@ -159,7 +159,7 @@ function parseSseFrames(rawText: string): ParsedSseFrame[] {
 	return parsed;
 }
 
-describe('Task API-10 — Pacote Técnico .zip, Cadeia SHA-256, Congelamento e Integridade (Integração)', () => {
+describe('Task API-10 - Pacote Técnico .zip, Cadeia SHA-256, Congelamento e Integridade (Integração)', () => {
 	let app: FastifyInstance;
 	let baseUrl: string;
 	let adminToken: string;
@@ -468,7 +468,7 @@ describe('Task API-10 — Pacote Técnico .zip, Cadeia SHA-256, Congelamento e I
 			url: '/api/v1/cases',
 			headers: { authorization: `Bearer ${analystToken}` },
 			payload: {
-				title: 'Caso Exportação API-10 — Gleba Sul',
+				title: 'Caso Exportação API-10 - Gleba Sul',
 				externalRef: `PROC-EXP-${tag}`,
 				description: 'Validação ponta a ponta do pacote .zip, SHA-256 e congelamento.',
 				aoiGeoJson,
@@ -859,15 +859,24 @@ describe('Task API-10 — Pacote Técnico .zip, Cadeia SHA-256, Congelamento e I
 		expect(dlZipRes.headers['x-artifact-sha256']).toBe(sseZipSha);
 		expect(sha256Hex(dlZipRes.rawPayload)).toBe(sseZipSha);
 
-		// Descompacta o .zip em memória e confere os 16 arquivos e integridade de 100% dos hashes do manifesto
+		// Descompacta o .zip em memória e confere os 17 arquivos (incluindo Carta-Imagem PDF + PNG) e integridade de 100% dos hashes do manifesto
 		const unpacked = extractZipEntriesFromBuffer(dlZipRes.rawPayload);
-		expect(unpacked.size).toBe(16);
+		expect(unpacked.size).toBe(17);
+
+		const platePngEntry = unpacked.get('01_carta_imagem_comparativa.png');
+		expect(platePngEntry).toBeDefined();
+		expect(platePngEntry!.buffer.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))).toBe(
+			true,
+		);
+		expect(unpacked.has('04_rasters_evidencia/t0_rgb.png')).toBe(true);
+		expect(unpacked.has('04_rasters_evidencia/t1_rgb.png')).toBe(true);
+		expect(unpacked.has('04_rasters_evidencia/delta_ndvi_mask.png')).toBe(true);
 
 		const manifestEntry = unpacked.get('05_manifesto_auditoria.json');
 		expect(manifestEntry).toBeDefined();
 		const manifestJson = JSON.parse(manifestEntry!.buffer.toString('utf8'));
 		expect(manifestJson.cryptographicCustody.pdfSha256).toBe(ssePdfSha);
-		expect(manifestJson.cryptographicCustody.files).toHaveLength(15);
+		expect(manifestJson.cryptographicCustody.files).toHaveLength(16);
 
 		for (const fileMeta of manifestJson.cryptographicCustody.files as Array<{
 			path: string;
@@ -892,7 +901,7 @@ describe('Task API-10 — Pacote Técnico .zip, Cadeia SHA-256, Congelamento e I
 		);
 		expect(regGeo.features.length).toBeGreaterThanOrEqual(1);
 
-		// 5. POST /integrity/verify — JSON hash (autêntico e inválido) e Multipart streaming (ZIP autêntico e PDF adulterado)
+		// 5. POST /integrity/verify - JSON hash (autêntico e inválido) e Multipart streaming (ZIP autêntico e PDF adulterado)
 		const verifyJsonOk = await app.inject({
 			method: 'POST',
 			url: '/api/v1/integrity/verify',

@@ -4,6 +4,8 @@ import {
 	createRedisSubscriber,
 	getCartographyExportQueue,
 	getGeoAnalysisQueue,
+	getSeriesExportQueue,
+	getSeriesPlanningQueue,
 	getRedis,
 } from '../config/redisConfig.js';
 import { DomainError } from '../utils/helpers/domainError.js';
@@ -25,6 +27,18 @@ export interface PublishedSseEnvelope {
 export interface GeoAnalysisJobPayload {
 	runId: string;
 	caseId: string;
+	correlationId: string;
+}
+
+export interface SeriesPlanningJobPayload {
+	seriesId: string;
+	caseId: string;
+	correlationId: string;
+}
+
+export interface SeriesExportJobPayload {
+	exportId: string;
+	seriesId: string;
 	correlationId: string;
 }
 
@@ -74,6 +88,18 @@ export class RunEventsRepository {
 			jobId: jobData.runId,
 		});
 		return String(job.id ?? jobData.runId);
+	}
+
+	async enqueueSeriesPlanningJob(jobData: SeriesPlanningJobPayload): Promise<string> {
+		const queue = getSeriesPlanningQueue();
+		const job = await queue.add('plan-series', jobData, { jobId: `series-${jobData.seriesId}` });
+		return String(job.id ?? jobData.seriesId);
+	}
+
+	async enqueueSeriesExportJob(jobData: SeriesExportJobPayload): Promise<string> {
+		const queue = getSeriesExportQueue();
+		const job = await queue.add('build-series-package', jobData, { jobId: `series-export-${jobData.exportId}` });
+		return String(job.id ?? jobData.exportId);
 	}
 
 	async enqueueCartographyExportJob(jobData: CartographyExportJobPayload): Promise<string> {

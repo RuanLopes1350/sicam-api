@@ -45,6 +45,10 @@ export const analysisCases = pgTable('analysis_cases', {
 		.$type<IntersectedMunicipalityInfo[]>()
 		.notNull()
 		.default([]),
+	// Identificação do responsável (cadastro SEDAM, sem integração ainda): opcional e nula por padrão
+	responsibleName: text('responsible_name'),
+	responsibleDocument: text('responsible_document'),
+	responsibleMunicipality: text('responsible_municipality'),
 	aoiGeom: geometryPolygon4674('aoi_geom').notNull(),
 	aoiAreaHa: numeric('aoi_area_ha', { precision: 14, scale: 4 }).notNull(),
 	aoiPerimeterM: numeric('aoi_perimeter_m', { precision: 14, scale: 2 }).notNull(),

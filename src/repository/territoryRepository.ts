@@ -24,7 +24,20 @@ export interface UpsertIbgeStatePayload {
 class TerritoryRepository {
 	async findAllStates(db: DbExecutor = getDb()) {
 		try {
-			return await db.select().from(ibgeStates).orderBy(asc(ibgeStates.ufCode));
+			return await db
+				.select({
+					ufCode: ibgeStates.ufCode,
+					ibgeStateId: ibgeStates.ibgeStateId,
+					name: ibgeStates.name,
+					datasetVersion: ibgeStates.datasetVersion,
+					importedAt: ibgeStates.importedAt,
+					minLon: sql<number>`ST_XMin(${ibgeStates.geomSimplified4674})::float8`,
+					minLat: sql<number>`ST_YMin(${ibgeStates.geomSimplified4674})::float8`,
+					maxLon: sql<number>`ST_XMax(${ibgeStates.geomSimplified4674})::float8`,
+					maxLat: sql<number>`ST_YMax(${ibgeStates.geomSimplified4674})::float8`,
+				})
+				.from(ibgeStates)
+				.orderBy(asc(ibgeStates.ufCode));
 		} catch (error) {
 			throw parseDatabaseError(error, 'TerritoryRepository.findAllStates');
 		}
@@ -42,6 +55,54 @@ class TerritoryRepository {
 				.orderBy(asc(ibgeStates.ufCode));
 		} catch (error) {
 			throw parseDatabaseError(error, 'TerritoryRepository.findLoadedUfSummaries');
+		}
+	}
+
+	async findStateGeometry(uf: string, db: DbExecutor = getDb()) {
+		try {
+			const [row] = await db
+				.select({
+					name: ibgeStates.name,
+					geometryJson: sql<string>`ST_AsGeoJSON(${ibgeStates.geomSimplified4674}, 4)`,
+				})
+				.from(ibgeStates)
+				.where(eq(ibgeStates.ufCode, uf))
+				.limit(1);
+			return row ?? null;
+		} catch (error) {
+			throw parseDatabaseError(error, 'TerritoryRepository.findStateGeometry');
+		}
+	}
+
+	// Fronteira nacional = contorno da união de todas as UFs carregadas
+	async findCountryOutline(db: DbExecutor = getDb()) {
+		try {
+			const res = await db.execute(
+				sql`SELECT ST_AsGeoJSON(ST_Boundary(ST_Buffer(ST_Buffer(ST_Union(geom_simplified_4674), 0.01), -0.01)), 4) AS geometry_json FROM ibge_states`,
+			);
+			const row = (res as unknown as { rows?: Array<{ geometry_json: string | null }> }).rows?.[0]
+				?? (res as unknown as Array<{ geometry_json: string | null }>)[0];
+			return row?.geometry_json ?? null;
+		} catch (error) {
+			throw parseDatabaseError(error, 'TerritoryRepository.findCountryOutline');
+		}
+	}
+
+	async findMunicipalityGeometry(ibgeCode: string, db: DbExecutor = getDb()) {
+		try {
+			const [row] = await db
+				.select({
+					ibgeCode: ibgeMunicipalities.ibgeCode,
+					name: ibgeMunicipalities.name,
+					ufCode: ibgeMunicipalities.ufCode,
+					geometryJson: sql<string>`ST_AsGeoJSON(${ibgeMunicipalities.geomSimplified4674}, 5)`,
+				})
+				.from(ibgeMunicipalities)
+				.where(eq(ibgeMunicipalities.ibgeCode, ibgeCode))
+				.limit(1);
+			return row ?? null;
+		} catch (error) {
+			throw parseDatabaseError(error, 'TerritoryRepository.findMunicipalityGeometry');
 		}
 	}
 
@@ -96,11 +157,11 @@ class TerritoryRepository {
           $1,
           $2,
           $3,
-          ST_Multi(ST_MakeValid(ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON($4), 4674), 4674))),
-          ST_Multi(ST_MakeValid(ST_SimplifyPreserveTopology(
+          ST_Multi(ST_CollectionExtract(ST_MakeValid(ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON($4), 4674), 4674)), 3)),
+          ST_Multi(ST_CollectionExtract(ST_MakeValid(ST_SimplifyPreserveTopology(
             ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON($4), 4674), 4674),
             0.005
-          ))),
+          )), 3)),
           $5
         )
         ON CONFLICT (uf_code) DO UPDATE SET
@@ -130,11 +191,11 @@ class TerritoryRepository {
             $1,
             $2,
             $3,
-            ST_Multi(ST_MakeValid(ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON($4), 4674), 4674))),
-            ST_Multi(ST_MakeValid(ST_SimplifyPreserveTopology(
+            ST_Multi(ST_CollectionExtract(ST_MakeValid(ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON($4), 4674), 4674)), 3)),
+            ST_Multi(ST_CollectionExtract(ST_MakeValid(ST_SimplifyPreserveTopology(
               ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON($4), 4674), 4674),
               0.003
-            ))),
+            )), 3)),
             $5
           )
           ON CONFLICT (ibge_code) DO UPDATE SET

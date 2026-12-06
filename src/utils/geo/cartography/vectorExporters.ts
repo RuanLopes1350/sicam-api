@@ -355,14 +355,14 @@ export function buildAoiKmlBuffer(ctx: VectorExportContext): Buffer {
 	]);
 
 	const placemark = `    <Placemark id="${escapeXmlStrict(ctx.caseId)}">
-      <name>${escapeXmlStrict(`${ctx.protocolCode} — Perímetro AOI`)}</name>
+      <name>${escapeXmlStrict(`${ctx.protocolCode} - Perímetro AOI`)}</name>
       <styleUrl>#sicam_aoi</styleUrl>
 ${extendedData}
       ${renderKmlPolygonXml(ctx.aoiGeoJson.coordinates)}
     </Placemark>`;
 
 	return wrapKmlDocument({
-		documentName: `${ctx.protocolCode} — Área de Interesse (AOI)`,
+		documentName: `${ctx.protocolCode} - Área de Interesse (AOI)`,
 		styleId: 'sicam_aoi',
 		lineColor: 'ff00d6ff',
 		lineWidth: '2.5',
@@ -402,7 +402,7 @@ export function buildClassFeaturesKmlBuffer(
 			]);
 
 			return `    <Placemark id="${escapeXmlStrict(f.id)}">
-      <name>${escapeXmlStrict(`P${f.featureSequence} (${meta.labelPt} — ${f.areaHa.toFixed(2)} ha)`)}</name>
+      <name>${escapeXmlStrict(`P${f.featureSequence} (${meta.labelPt} - ${f.areaHa.toFixed(2)} ha)`)}</name>
       <styleUrl>#sicam_${meta.slug}</styleUrl>
 ${extendedData}
       ${renderKmlPolygonXml(f.geomGeoJson.coordinates)}
@@ -411,7 +411,7 @@ ${extendedData}
 		.join('\n');
 
 	return wrapKmlDocument({
-		documentName: `${ctx.protocolCode} v${ctx.version} — ${meta.layerName}`,
+		documentName: `${ctx.protocolCode} v${ctx.version} - ${meta.layerName}`,
 		styleId: `sicam_${meta.slug}`,
 		lineColor: meta.kmlLineColor,
 		lineWidth: '2.0',

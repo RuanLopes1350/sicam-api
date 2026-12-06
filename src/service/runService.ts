@@ -15,6 +15,7 @@ import runRepository, {
 } from '../repository/runRepository.js';
 import { storageRepository } from '../repository/storageRepository.js';
 import { resolveAndValidateAlgorithmParams } from '../utils/geo/core/ndviClassifier.js';
+import type { AlgorithmParams } from '../config/presets.js';
 import { upscaleEvidencePngProgressively } from '../utils/geo/core/rasterRenderer.js';
 import { computeAoiSclMetrics, type SclTileInput } from '../utils/geo/sclAnalyzer.js';
 import {
@@ -236,7 +237,7 @@ export class RunService {
 		if (deps.resetBreaker) this.circuitBreaker.reset();
 	}
 
-	private async verifySceneSelectionOnProvider(params: {
+	async verifySceneSelectionOnProvider(params: {
 		selection: RunSceneSelection;
 		field: 't0' | 't1';
 		aoiGeoJson: AoiPolygonGeoJson;
@@ -393,6 +394,46 @@ export class RunService {
 			}),
 		]);
 
+		return this.createRunFromVerifiedScenes({
+			caseId,
+			actor,
+			t0Meta,
+			t1Meta,
+			presetName: body.presetName,
+			algorithmParams,
+			isCustomParams,
+			enforceUserLimit: true,
+			clientCtx,
+		});
+	}
+
+	// Persiste e enfileira uma comparação T0->T1 cujas cenas já foram verificadas no provedor.
+	// Usada tanto pelo POST /cases/:caseId/runs quanto pelo planejamento de séries multitemporais.
+	async createRunFromVerifiedScenes(params: {
+		caseId: string;
+		actor: { id: string };
+		t0Meta: StoredRunStacMetadata;
+		t1Meta: StoredRunStacMetadata;
+		presetName: string;
+		algorithmParams: AlgorithmParams;
+		isCustomParams: boolean;
+		enforceUserLimit: boolean;
+		clientCtx: RequestClientContext;
+		series?: { seriesId: string; fromEpochId: string; toEpochId: string };
+	}) {
+		const {
+			caseId,
+			actor,
+			t0Meta,
+			t1Meta,
+			presetName,
+			algorithmParams,
+			isCustomParams,
+			enforceUserLimit,
+			clientCtx,
+			series,
+		} = params;
+
 		if (Date.parse(t1Meta.acquiredAt) <= Date.parse(t0Meta.acquiredAt)) {
 			throw new DomainError(
 				'ERR_TEMPORAL_ORDER_INVALID',
@@ -408,8 +449,10 @@ export class RunService {
 		const created = await withTransaction(async (tx) => {
 			await runRepository.lockUserAndCaseForRun(actor.id, caseId, tx);
 
-			const activeInTx = await runRepository.countActiveRunsByUser(actor.id, tx);
-			if (activeInTx >= env.MAX_ACTIVE_RUNS_PER_USER) {
+			const activeInTx = enforceUserLimit
+				? await runRepository.countActiveRunsByUser(actor.id, tx)
+				: 0;
+			if (enforceUserLimit && activeInTx >= env.MAX_ACTIVE_RUNS_PER_USER) {
 				throw new DomainError(
 					'ERR_CONCURRENT_JOBS_LIMIT',
 					`Limite de ${env.MAX_ACTIVE_RUNS_PER_USER} execuções simultâneas atingido para este operador.`,
@@ -435,11 +478,14 @@ export class RunService {
 					t1CloudPctAoi: t1Meta.aoiCloudPct.toFixed(2),
 					t1StacMetadata: t1Meta,
 					seasonalityWarning,
-					presetName: body.presetName,
+					presetName: presetName,
 					isCustomParams,
 					algorithmParams,
 					engineVersion: env.ENGINE_VERSION,
 					executedBy: actor.id,
+					seriesId: series?.seriesId ?? null,
+					seriesFromEpochId: series?.fromEpochId ?? null,
+					seriesToEpochId: series?.toEpochId ?? null,
 				},
 				tx,
 			);
@@ -456,9 +502,10 @@ export class RunService {
 					metadata: {
 						caseId,
 						version,
-						presetName: body.presetName,
+						presetName: presetName,
 						isCustomParams,
 						seasonalityWarning,
+						seriesId: series?.seriesId ?? null,
 						t0ItemIds: t0Meta.items.map((i) => i.id),
 						t1ItemIds: t1Meta.items.map((i) => i.id),
 					},
@@ -546,6 +593,7 @@ export class RunService {
 			isCustomParams: runRow.isCustomParams,
 			algorithmParams: runRow.algorithmParams,
 			engineVersion: runRow.engineVersion,
+			dataQuality: runRow.dataQuality ?? null,
 			summary,
 			rasterAssets: rasters.map((asset) => ({
 				id: asset.id,
@@ -566,6 +614,10 @@ export class RunService {
 			},
 			errorCode: runRow.errorCode,
 			errorDetail: runRow.errorDetail,
+			exportFailure:
+				runRow.status === 'ready_for_review' && runRow.errorCode
+					? { errorCode: runRow.errorCode, errorDetail: runRow.errorDetail }
+					: null,
 			queuedAt: runRow.queuedAt.toISOString(),
 			startedAt: runRow.startedAt ? runRow.startedAt.toISOString() : null,
 			finishedAt: runRow.finishedAt ? runRow.finishedAt.toISOString() : null,

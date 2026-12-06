@@ -31,7 +31,7 @@ export interface ResolvedBandAsset {
 	href: string;
 }
 
-// Spec Parte I — Seção 2.1: Mapeamento estrito de bandas por provedor STAC
+// Spec Parte I - Seção 2.1: Mapeamento estrito de bandas por provedor STAC
 export function resolveBandAsset(
 	item: StacItemRaw,
 	provider: StacProvider,
@@ -73,7 +73,7 @@ export function resolveBandAsset(
 	);
 }
 
-// Spec Parte I — Seção 3.2: Cascata determinística para normalização radiométrica BOA (Baseline 04.00+)
+// Spec Parte I - Seção 3.2: Cascata determinística para normalização radiométrica BOA (Baseline 04.00+)
 export function resolveOpticalRadiometry(
 	item: StacItemRaw,
 	provider: StacProvider,
@@ -97,7 +97,7 @@ export function resolveOpticalRadiometry(
 	const baselineNum =
 		processingBaseline !== null ? Number.parseFloat(processingBaseline) : Number.NaN;
 
-	// Prioridade 1 — Flag explícita earthsearch:boa_offset_applied (evita dupla subtração quando raster:bands mantém offset=-0.1 estático)
+	// Prioridade 1 - Flag explícita earthsearch:boa_offset_applied (evita dupla subtração quando raster:bands mantém offset=-0.1 estático)
 	const earthSearchFlag = item.properties['earthsearch:boa_offset_applied'];
 	if (earthSearchFlag === true) {
 		return {
@@ -131,7 +131,7 @@ export function resolveOpticalRadiometry(
 		};
 	}
 
-	// Prioridade 2 — Metadado explícito raster:bands (quando não há flag earthsearch:boa_offset_applied)
+	// Prioridade 2 - Metadado explícito raster:bands (quando não há flag earthsearch:boa_offset_applied)
 	if (typeof bandMeta?.scale === 'number' && typeof bandMeta?.offset === 'number') {
 		return {
 			scale: bandMeta.scale,
@@ -142,7 +142,7 @@ export function resolveOpticalRadiometry(
 		};
 	}
 
-	// Prioridade 3 — Processing Baseline >= 4.00 (propriedade s2:processing_baseline ou token _NXXXX_ no ID ESA)
+	// Prioridade 3 - Processing Baseline >= 4.00 (propriedade s2:processing_baseline ou token _NXXXX_ no ID ESA)
 	if (Number.isFinite(baselineNum)) {
 		const hasOffset = baselineNum >= 4.0;
 		return {
@@ -154,7 +154,7 @@ export function resolveOpticalRadiometry(
 		};
 	}
 
-	// Prioridade 4 — Fallback temporal para INPE BDC (pós-ativação do offset ESA em 2022-01-25 vs legado sem offset)
+	// Prioridade 4 - Fallback temporal para INPE BDC (pós-ativação do offset ESA em 2022-01-25 vs legado sem offset)
 	if (provider === 'inpe_bdc') {
 		if (isPostBoaOffsetSentinel2Date(item)) {
 			return {
@@ -184,7 +184,7 @@ export function resolveOpticalRadiometry(
 	};
 }
 
-// Spec Parte I — Seção 3.1: Conversão DN -> ρ_BOA em [0.0, 1.0] (NaN para NoData)
+// Spec Parte I - Seção 3.1: Conversão DN -> ρ_BOA em [0.0, 1.0] (NaN para NoData)
 export function dnToBoaReflectance(dn: number, calibration: RadiometricCalibration): number {
 	if (!Number.isFinite(dn) || calibration.nodataValues.includes(dn)) {
 		return Number.NaN;

@@ -74,7 +74,7 @@ const isDirectRun =
 if (isDirectRun) {
 	runMigrations()
 		.then(() => {
-			logger.info('Todas as migrations SQL (0001..0012) foram sincronizadas.');
+			logger.info('Todas as migrations SQL foram sincronizadas.');
 			process.exit(0);
 		})
 		.catch((err) => {

@@ -18,7 +18,7 @@ import {
 } from '../src/utils/geo/cartography/index.js';
 import { sha256Hex } from '../src/utils/helpers/crypto.js';
 
-describe('Task API-10 — Exporters CSV/GeoJSON/KML, Manifesto SHA-256 e Empacotamento ZIP (Unitário)', () => {
+describe('Task API-10 - Exporters CSV/GeoJSON/KML, Manifesto SHA-256 e Empacotamento ZIP (Unitário)', () => {
 	const ctx: VectorExportContext = {
 		caseId: '11111111-1111-4111-8111-111111111111',
 		protocolCode: 'CI-2026-000142',

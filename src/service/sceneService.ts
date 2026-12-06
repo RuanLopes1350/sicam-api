@@ -3,6 +3,7 @@ import type { StacProvider } from '../config/db/schema/enums.js';
 import { env } from '../config/env.js';
 import caseRepository from '../repository/caseRepository.js';
 import { computeAoiSclMetrics, type SclTileInput } from '../utils/geo/sclAnalyzer.js';
+import { renderAoiCenteredScenePreview } from '../utils/geo/scenePreviewRenderer.js';
 import {
 	HttpStacCatalogAdapter,
 	type NormalizedStacItem,
@@ -44,15 +45,21 @@ export interface PreviewTokenPayload {
 	provider: StacProvider;
 	collection: string;
 	itemId: string;
+	itemIds: string[];
 }
 
-export async function signScenePreviewToken(payload: PreviewTokenPayload): Promise<string> {
+export async function signScenePreviewToken(
+	payload: Omit<PreviewTokenPayload, 'itemIds'> & { itemIds?: string[] },
+): Promise<string> {
 	const key = await getPreviewPrivateKey();
+	const normalizedIds =
+		payload.itemIds && payload.itemIds.length > 0 ? payload.itemIds : [payload.itemId];
 	return new SignJWT({
 		caseId: payload.caseId,
 		provider: payload.provider,
 		collection: payload.collection,
 		itemId: payload.itemId,
+		itemIds: normalizedIds,
 	})
 		.setProtectedHeader({ alg: 'EdDSA', typ: 'SICAM-PREVIEW' })
 		.setIssuer(env.JWT_ISSUER)
@@ -80,11 +87,16 @@ export async function verifyScenePreviewToken(token: string): Promise<PreviewTok
 			throw new Error('Claims incompletas no token de preview.');
 		}
 
+		const rawItemIds = Array.isArray(payload.itemIds)
+			? payload.itemIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+			: [];
+
 		return {
 			caseId: payload.caseId,
 			provider: payload.provider as StacProvider,
 			collection: payload.collection,
 			itemId: payload.itemId,
+			itemIds: rawItemIds.length > 0 ? rawItemIds : [payload.itemId],
 		};
 	} catch {
 		throw new DomainError(
@@ -270,145 +282,174 @@ export class SceneService {
 			throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Caso de análise não encontrado.');
 		}
 
-		const uniqueProviders = Array.from(new Set(body.providers));
-		const providerWarnings = new Map<StacProvider, ProviderWarning>();
-		let anyProviderSucceeded = false;
-
-		const fetchWindowAcrossProviders = async (window: TemporalWindow): Promise<NormalizedStacItem[]> => {
-			const collected: NormalizedStacItem[] = [];
-
-			await Promise.all(
-				uniqueProviders.map(async (provider) => {
-					try {
-						this.circuitBreaker.assertAvailable(provider);
-						const items = await this.catalogAdapter.searchItems({
-							provider,
-							aoiGeoJson: caseEnvelope.aoiGeoJson,
-							fromDate: window.from,
-							toDate: window.to,
-							maxGlobalCloudPct: body.maxGlobalCloudPct,
-						});
-						this.circuitBreaker.recordSuccess(provider);
-						anyProviderSucceeded = true;
-						collected.push(...items);
-					} catch (err) {
-						this.circuitBreaker.recordFailure(provider);
-						const message =
-							err instanceof Error
-								? err.message
-								: `Falha ao consultar o provedor '${provider}'.`;
-						providerWarnings.set(provider, {
-							provider,
-							code: 'PROVIDER_UNAVAILABLE',
-							message,
-						});
-					}
-				}),
-			);
-
-			return collected;
-		};
-
-		const [t0RawItems, t1RawItems] = await Promise.all([
-			fetchWindowAcrossProviders(body.t0Window),
-			fetchWindowAcrossProviders(body.t1Window),
+		const [t0Result, t1Result] = await Promise.all([
+			this.searchWindow({
+				caseId,
+				envelope: caseEnvelope,
+				window: body.t0Window,
+				providers: body.providers,
+				maxGlobalCloudPct: body.maxGlobalCloudPct,
+				limit: body.limitPerWindow,
+			}),
+			this.searchWindow({
+				caseId,
+				envelope: caseEnvelope,
+				window: body.t1Window,
+				providers: body.providers,
+				maxGlobalCloudPct: body.maxGlobalCloudPct,
+				limit: body.limitPerWindow,
+			}),
 		]);
 
-		if (!anyProviderSucceeded) {
+		if (!t0Result.anyProviderSucceeded && !t1Result.anyProviderSucceeded) {
 			throw new DomainError(
 				'ERR_UPSTREAM_STAC_UNAVAILABLE',
 				'Todos os catálogos STAC consultados estão temporariamente indisponíveis.',
 			);
 		}
 
-		const buildRankedCandidates = async (
-			rawItems: NormalizedStacItem[],
-		): Promise<SceneCandidate[]> => {
-			// Limita a leitura COG SCL aos candidatos pré-filtrados mais promissores
-			const grouped = groupItemsIntoPassCandidates(rawItems).slice(0, body.limitPerWindow * 2);
-
-			const evaluated = await mapWithConcurrency(
-				grouped,
-				SCL_EVAL_CONCURRENCY,
-				async (group): Promise<SceneCandidate | null> => {
-					try {
-						const sclTiles: SclTileInput[] = group.tiles.map((t) => ({
-							href: t.sclHref,
-							projEpsg: t.projEpsg,
-							isInpeBdc: t.provider === 'inpe_bdc',
-						}));
-
-						const metrics = await this.sclEvaluator({
-							aoiGeoJson: caseEnvelope.aoiGeoJson,
-							utmSrid: caseEnvelope.utmSrid,
-							sclTiles,
-						});
-
-						if (metrics.aoiCoveragePct <= 0) {
-							return null;
-						}
-
-						const primaryTile = group.tiles[0]!;
-						const avgGlobalCloud = Number(
-							(
-								group.tiles.reduce((acc, t) => acc + t.globalCloudPct, 0) / group.tiles.length
-							).toFixed(2),
-						);
-
-						const previewToken = await signScenePreviewToken({
-							caseId,
-							provider: group.provider,
-							collection: group.collection,
-							itemId: primaryTile.id,
-						});
-
-						return {
-							candidateKey: group.candidateKey,
-							provider: group.provider,
-							collection: group.collection,
-							itemIds: group.tiles.map((t) => t.id),
-							isMultiTile: group.tiles.length > 1,
-							acquiredAt: primaryTile.acquiredAt,
-							globalCloudPct: avgGlobalCloud,
-							aoiCloudPct: metrics.aoiCloudPct,
-							aoiCoveragePct: metrics.aoiCoveragePct,
-							processingBaseline: primaryTile.processingBaseline,
-							boaOffsetApplied: group.tiles.some((t) => t.boaOffsetApplied),
-							previewUrl: `/api/v1/cases/${caseId}/scenes/preview?token=${encodeURIComponent(previewToken)}`,
-						};
-					} catch {
-						// Se a leitura HTTP Range de uma cena específica falhar, descarta apenas aquela cena candidata
-						return null;
-					}
-				},
-			);
-
-			const validCandidates = evaluated.filter((c): c is SceneCandidate => c !== null);
-
-			// RF-12: Ordena da cena mais limpa dentro da AOI para a mais nublada
-			validCandidates.sort((a, b) => {
-				if (a.aoiCloudPct !== b.aoiCloudPct) {
-					return a.aoiCloudPct - b.aoiCloudPct;
-				}
-				if (a.aoiCoveragePct !== b.aoiCoveragePct) {
-					return b.aoiCoveragePct - a.aoiCoveragePct;
-				}
-				return b.acquiredAt.localeCompare(a.acquiredAt);
-			});
-
-			return validCandidates.slice(0, body.limitPerWindow);
-		};
-
-		const [t0Candidates, t1Candidates] = await Promise.all([
-			buildRankedCandidates(t0RawItems),
-			buildRankedCandidates(t1RawItems),
-		]);
+		const t0Candidates = t0Result.candidates;
+		const t1Candidates = t1Result.candidates;
+		const providerWarnings = new Map<StacProvider, ProviderWarning>();
+		for (const w of [...t0Result.providerWarnings, ...t1Result.providerWarnings]) {
+			providerWarnings.set(w.provider, w);
+		}
 
 		return {
 			caseId,
 			t0Candidates,
 			t1Candidates,
 			providerWarnings: Array.from(providerWarnings.values()),
+		};
+	}
+
+	// Busca, filtra e ranqueia (menor nuvem real na AOI) candidatos de UMA janela temporal.
+	// Reutilizada pela busca T0/T1 manual e pela seleção automática por ano das séries multitemporais.
+	async searchWindow(params: {
+		caseId: string;
+		envelope: { aoiGeoJson: AoiPolygonGeoJson; utmSrid: number };
+		window: TemporalWindow;
+		providers: readonly StacProvider[];
+		maxGlobalCloudPct: number;
+		limit: number;
+	}): Promise<{
+		candidates: SceneCandidate[];
+		providerWarnings: ProviderWarning[];
+		anyProviderSucceeded: boolean;
+		evaluatedGroups: number;
+	}> {
+		const { caseId, envelope, window, limit } = params;
+		const uniqueProviders = Array.from(new Set(params.providers));
+		const providerWarnings = new Map<StacProvider, ProviderWarning>();
+		let anyProviderSucceeded = false;
+		const rawItems: NormalizedStacItem[] = [];
+
+		await Promise.all(
+			uniqueProviders.map(async (provider) => {
+				try {
+					this.circuitBreaker.assertAvailable(provider);
+					const items = await this.catalogAdapter.searchItems({
+						provider,
+						aoiGeoJson: envelope.aoiGeoJson,
+						fromDate: window.from,
+						toDate: window.to,
+						maxGlobalCloudPct: params.maxGlobalCloudPct,
+					});
+					this.circuitBreaker.recordSuccess(provider);
+					anyProviderSucceeded = true;
+					rawItems.push(...items);
+				} catch (err) {
+					this.circuitBreaker.recordFailure(provider);
+					providerWarnings.set(provider, {
+						provider,
+						code: 'PROVIDER_UNAVAILABLE',
+						message:
+							err instanceof Error
+								? err.message
+								: `Falha ao consultar o provedor '${provider}'.`,
+					});
+				}
+			}),
+		);
+
+		// Limita a leitura COG SCL aos candidatos pré-filtrados mais promissores
+		const grouped = groupItemsIntoPassCandidates(rawItems).slice(0, limit * 2);
+
+		const evaluated = await mapWithConcurrency(
+			grouped,
+			SCL_EVAL_CONCURRENCY,
+			async (group): Promise<SceneCandidate | null> => {
+				try {
+					const sclTiles: SclTileInput[] = group.tiles.map((t) => ({
+						href: t.sclHref,
+						projEpsg: t.projEpsg,
+						isInpeBdc: t.provider === 'inpe_bdc',
+					}));
+
+					const metrics = await this.sclEvaluator({
+						aoiGeoJson: envelope.aoiGeoJson,
+						utmSrid: envelope.utmSrid,
+						sclTiles,
+					});
+
+					if (metrics.aoiCoveragePct <= 0) {
+						return null;
+					}
+
+					const primaryTile = group.tiles[0]!;
+					const avgGlobalCloud = Number(
+						(
+							group.tiles.reduce((acc, t) => acc + t.globalCloudPct, 0) / group.tiles.length
+						).toFixed(2),
+					);
+
+					const previewToken = await signScenePreviewToken({
+						caseId,
+						provider: group.provider,
+						collection: group.collection,
+						itemId: primaryTile.id,
+						itemIds: group.tiles.map((t) => t.id),
+					});
+
+					return {
+						candidateKey: group.candidateKey,
+						provider: group.provider,
+						collection: group.collection,
+						itemIds: group.tiles.map((t) => t.id),
+						isMultiTile: group.tiles.length > 1,
+						acquiredAt: primaryTile.acquiredAt,
+						globalCloudPct: avgGlobalCloud,
+						aoiCloudPct: metrics.aoiCloudPct,
+						aoiCoveragePct: metrics.aoiCoveragePct,
+						processingBaseline: primaryTile.processingBaseline,
+						boaOffsetApplied: group.tiles.some((t) => t.boaOffsetApplied),
+						previewUrl: `/api/v1/cases/${caseId}/scenes/preview?token=${encodeURIComponent(previewToken)}`,
+					};
+				} catch {
+					// Se a leitura HTTP Range de uma cena específica falhar, descarta apenas aquela cena candidata
+					return null;
+				}
+			},
+		);
+
+		const validCandidates = evaluated.filter((c): c is SceneCandidate => c !== null);
+
+		// RF-12: Ordena da cena mais limpa dentro da AOI para a mais nublada
+		validCandidates.sort((a, b) => {
+			if (a.aoiCloudPct !== b.aoiCloudPct) {
+				return a.aoiCloudPct - b.aoiCloudPct;
+			}
+			if (a.aoiCoveragePct !== b.aoiCoveragePct) {
+				return b.aoiCoveragePct - a.aoiCoveragePct;
+			}
+			return b.acquiredAt.localeCompare(a.acquiredAt);
+		});
+
+		return {
+			candidates: validCandidates.slice(0, limit),
+			providerWarnings: Array.from(providerWarnings.values()),
+			anyProviderSucceeded,
+			evaluatedGroups: grouped.length,
 		};
 	}
 
@@ -427,20 +468,44 @@ export class SceneService {
 			);
 		}
 
-		const item = await this.catalogAdapter.getItem({
-			provider: claims.provider,
-			collection: claims.collection,
-			itemId: claims.itemId,
-		});
+		const [caseEnvelope, items] = await Promise.all([
+			caseRepository.findSpatialEnvelopeById(caseId),
+			Promise.all(
+				claims.itemIds.map((itemId) =>
+					this.catalogAdapter.getItem({
+						provider: claims.provider,
+						collection: claims.collection,
+						itemId,
+					}),
+				),
+			),
+		]);
 
-		if (!item.thumbnailHref) {
+		if (caseEnvelope && items.length > 0) {
+			try {
+				const centered = await renderAoiCenteredScenePreview({
+					aoiGeoJson: caseEnvelope.aoiGeoJson,
+					utmSrid: caseEnvelope.utmSrid,
+					provider: claims.provider,
+					items: items.map((it) => it.raw),
+				});
+				if (centered) {
+					return centered;
+				}
+			} catch {
+				// Fallback para thumbnail bruto do catálogo caso o recorte COG falhe ou não possua assets ópticos
+			}
+		}
+
+		const fallbackItem = items.find((it) => Boolean(it.thumbnailHref));
+		if (!fallbackItem?.thumbnailHref) {
 			throw new DomainError(
 				'ERR_RESOURCE_NOT_FOUND',
 				'Miniatura de pré-visualização indisponível para o item satelital selecionado.',
 			);
 		}
 
-		return this.catalogAdapter.fetchAssetBytes(item.thumbnailHref);
+		return this.catalogAdapter.fetchAssetBytes(fallbackItem.thumbnailHref);
 	}
 }
 

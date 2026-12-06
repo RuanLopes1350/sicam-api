@@ -242,7 +242,7 @@ export class ExportService {
 
 		const municipalityLabel = matched
 			? matched.primaryMunicipalityName && matched.stateUf
-				? `${matched.primaryMunicipalityName} — ${matched.stateUf.trim()}`
+				? `${matched.primaryMunicipalityName} - ${matched.stateUf.trim()}`
 				: (matched.primaryMunicipalityName ?? matched.stateUf?.trim() ?? 'N/A')
 			: null;
 

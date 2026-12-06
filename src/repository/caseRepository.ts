@@ -327,7 +327,14 @@ class CaseRepository {
 			}
 
 			if (filter.stateUf) {
-				conditions.push(eq(analysisCases.stateUf, filter.stateUf));
+				const ufJsonFilter = JSON.stringify([{ ufCode: filter.stateUf }]);
+				const ufOr = or(
+					eq(analysisCases.stateUf, filter.stateUf),
+					sql`${analysisCases.intersectedMunicipalities} @> ${ufJsonFilter}::jsonb`,
+				);
+				if (ufOr) {
+					conditions.push(ufOr);
+				}
 			}
 
 			if (filter.municipalityIbge) {

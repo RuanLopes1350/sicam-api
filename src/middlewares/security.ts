@@ -38,7 +38,7 @@ export const securityPlugin = fp<SecurityPluginOptions>(async (app: FastifyInsta
 	await app.register(fastifyCors, {
 		origin: allowedOrigins,
 		credentials: true,
-		methods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
+		methods: ['GET', 'POST', 'PUT', 'PATCH', 'OPTIONS'],
 		allowedHeaders: [
 			'Content-Type',
 			'Authorization',

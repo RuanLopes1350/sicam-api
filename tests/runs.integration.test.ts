@@ -138,7 +138,7 @@ function parseSseFrames(rawText: string): ParsedSseFrame[] {
 	return parsed;
 }
 
-describe('Task API-08 — Execuções Assíncronas (Runs), Worker BullMQ geo-analysis, Curadoria, Rasters S3 e SSE', () => {
+describe('Task API-08 - Execuções Assíncronas (Runs), Worker BullMQ geo-analysis, Curadoria, Rasters S3 e SSE', () => {
 	let app: FastifyInstance;
 	let adminToken: string;
 	let auditorToken: string;
@@ -490,7 +490,7 @@ describe('Task API-08 — Execuções Assíncronas (Runs), Worker BullMQ geo-ana
 			url: '/api/v1/cases',
 			headers: { authorization: `Bearer ${analystToken}` },
 			payload: {
-				title: 'Monitoramento API-08 — Gleba Donut Vilhena',
+				title: 'Monitoramento API-08 - Gleba Donut Vilhena',
 				externalRef: `PROC-API08-${uniqueTag}`,
 				description: 'Caso de validação ponta a ponta da esteira geo-analysis e SSE.',
 				aoiGeoJson,

@@ -47,7 +47,7 @@ export interface CartographicVectorFeatureInput {
 const CORNER_ANTI_COLLISION_MM = 10.0;
 const MAX_FEATURE_LABELS_ON_PLATE = 15;
 
-// Spec Parte II — Seção 3.1: Seleciona menor múltiplo limpo com 4 <= floor(W_mapa / delta) <= 6
+// Spec Parte II - Seção 3.1: Seleciona menor múltiplo limpo com 4 <= floor(W_mapa / delta) <= 6
 export function selectUtmGridStepM(mapWidthM: number): number {
 	for (const step of UTM_GRID_STEPS_M) {
 		const count = Math.floor(mapWidthM / step);
@@ -69,7 +69,7 @@ export function selectUtmGridStepM(mapWidthM: number): number {
 	return bestStep;
 }
 
-// Spec Parte II — Seção 3.2: Posições das linhas UTM e trava anti-colisão nos cantos (< 10,0 mm)
+// Spec Parte II - Seção 3.2: Posições das linhas UTM e trava anti-colisão nos cantos (< 10,0 mm)
 export function computeUtmGridLines(frame: LockedCartographicFrame): ComputedUtmGrid {
 	const stepM = selectUtmGridStepM(frame.mapWidthM);
 	const [eMapMin, nMapMin, eMapMax, nMapMax] = frame.mapBboxUtm;
@@ -214,7 +214,7 @@ function featureStyleAttributes(
 	}
 }
 
-// Spec Parte II — Seções 3 e 4: Renderiza quadro completo T0 ou T1 em SVG milimétrico vetorial
+// Spec Parte II - Seções 3 e 4: Renderiza quadro completo T0 ou T1 em SVG milimétrico vetorial
 export function renderMapPanelSvg(params: {
 	panelKey: 't0' | 't1';
 	frame: LockedCartographicFrame;

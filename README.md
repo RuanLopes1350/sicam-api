@@ -1,4 +1,4 @@
-# SICAM API — Sistema de Carta-Imagem e Análise Multitemporal
+# SICAM API - Sistema de Carta-Imagem e Análise Multitemporal
 
 > **Núcleo geoespacial, orquestração assíncrona, cartografia 300 DPI e cadeia de custódia do ecossistema SICAM.**
 
@@ -52,7 +52,7 @@ flowchart LR
     API -->|"Consultas Geodésicas / RBAC / Auditoria"| PG[("PostgreSQL 16 + PostGIS 3.4")]
     API -->|"Enfileiramento + Rate Limit + Idempotency + Pub/Sub"| Redis[("Redis 7 (noeviction)")]
     API -->|"Proxy Autenticado Raster / PDF / ZIP"| S3[("SeaweedFS S3 Privado :9000")]
-    Redis -->|"Filas geo-analysis e cartography-export"| Worker["sicam-worker (geo-core + Playwright)"]
+    Redis -->|"Filas geo-analysis, series-planning e cartography-export"| Worker["sicam-worker (geo-core + Playwright)"]
     Worker -->|"STAC + COG Range Requests (Anti-SSRF)"| STAC["AWS Earth Search / INPE BDC"]
     Worker -->|"Persistência Transacional + FROZEN"| PG
     Worker -->|"Upload PNG / PDF 300 DPI / ZIP"| S3
@@ -74,7 +74,7 @@ O código em `src/` segue separação estrita de responsabilidades:
 
 ### 2.3 Motor Científico `geo-core`
 
-Implementado em `src/utils/geo/core/` (`GEO_CORE_ENGINE_VERSION = 'sicam-geo-core/1.0.0'`):
+Implementado em `src/utils/geo/core/` (`GEO_CORE_ENGINE_VERSION = 'sicam-geo-core/1.1.0'`):
 
 1. **Descoberta STAC & Medição Real de Nuvens (`POST /cases/:caseId/scenes/search`):**
    - Consulta os provedores whitelisted (`aws_earth_search` e `inpe_bdc`) em janelas de até 180 dias.
@@ -107,7 +107,7 @@ Implementado em `src/utils/geo/cartography/` e acionado na fila `cartography-exp
 - **Autenticação Assimétrica EdDSA (Ed25519):** Access Tokens JWT de curta duração (`ACCESS_TOKEN_TTL_SECONDS=900`, 15 min) assinados com Ed25519; senhas armazenadas com **Argon2id** (`@node-rs/argon2`).
 - **Refresh Token Rotativo `HttpOnly`:** Armazenado em cookie `HttpOnly` com rastreamento de família e revogação imediata de toda a família em caso de detecção de reuso (*replay*).
 - **RBAC Estrito:** Três perfis (`admin`, `analyst`, `auditor`) aplicados por rota em `requireAuth([...])`.
-- **Segregação de Privilégios no PostgreSQL (*Least Privilege*):** O usuário `app_migrator` executa DDL/migrations (`0001`..`0012`), enquanto `app_runtime` possui apenas acesso DML às tabelas de aplicação (`0012_least_privilege_grants.sql`).
+- **Segregação de Privilégios no PostgreSQL (*Least Privilege*):** O usuário `app_migrator` executa DDL/migrations (`0001`..`0013`), enquanto `app_runtime` possui apenas acesso DML às tabelas de aplicação (`0012_least_privilege_grants.sql`).
 - **Bucket S3 Privado & Proxy Autenticado:** SeaweedFS opera sem identidade anônima (`infra/seaweedfs/s3.json`); o download de rasters, miniaturas e pacotes passa sempre pela API autenticada e auditada.
 - **Barreira Anti-SSRF (`src/utils/helpers/antiSsrfHttp.ts`):** Todas as requisições STAC/COG externas exigem `https://` na porta `443`, domínio explícito em `STAC_WHITELISTED_HOSTS`, resolução DNS verificada contra IPs privados/loopback/link-local (`169.254.x.x`) e verificação em todos os redirecionamentos, além de *Circuit Breaker* por provedor.
 - **Sem Segredos na URL:** O streaming SSE (`/api/v1/runs/:runId/events`) exige cabeçalho `Authorization: Bearer` e rejeita parâmetros extras em query string.
@@ -139,10 +139,10 @@ Principais variáveis definidas em `src/config/env.ts` e `.env.example`:
 | `S3_ENDPOINT` / `S3_BUCKET` | `http://localhost:9000` / `sicam-artifacts` | SeaweedFS S3 privado (`S3_FORCE_PATH_STYLE=true`). |
 | `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | `sicam_s3_admin` / `sicam_s3_dev_secret_key` | Credenciais S3 definidas em `infra/seaweedfs/s3.json`. |
 | `JWT_ED25519_PRIVATE_KEY_B64` / `PUBLIC_KEY_B64` | *(vazio em dev)* | Par PEM PKCS#8/SPKI Ed25519 codificado em Base64 (obrigatório em `production`; gerado em memória em `development`). |
-| `MIN_AOI_AREA_HA` / `MAX_AOI_AREA_HA` | `0.5` / `50000` | Limites operacionais de área da AOI em hectares. |
+| `MIN_AOI_AREA_HA` / `MAX_AOI_AREA_HA` | `0.5` / `40000` | Limites operacionais de área da AOI em hectares (teto prático da grade de 10 m com `GEO_MAX_PIXELS_GUARD`; a grade é validada também na criação do caso). |
 | `MAX_AOI_VERTICES` | `500` | Máximo de vértices do anel da AOI. |
 | `MAX_ACTIVE_RUNS_PER_USER` | `2` | Limite de execuções simultâneas por analista. |
-| `ENFORCE_IMPORTED_UF_COVERAGE` | `true` | Exige que o centroide/extensão da AOI intercepte UF carregada do IBGE. |
+| `ENFORCE_IMPORTED_UF_COVERAGE` | `true` | Exige que a AOI intercepte UF carregada do IBGE. É o que garante o encarte "Localização Regional" (estado + municípios) na Carta-Imagem. |
 | `GEO_MAX_PIXELS_GUARD` | `8000000` | Teto de pixels da grade canônica UTM de 10 m por análise. |
 
 ---
@@ -158,15 +158,18 @@ Fluxo recomendado para desenvolvimento e depuração local:
 corepack enable
 pnpm install --frozen-lockfile
 
+# (execução local do worker) baixar o Chromium usado pelo motor cartográfico 300 DPI
+pnpm playwright:install
+
 # 2. Subir PostgreSQL+PostGIS, Redis e SeaweedFS S3
 docker compose up -d
 
-# 3. Configurar .env e aplicar as 12 migrations SQL
+# 3. Configurar .env e aplicar as 13 migrations SQL
 cp .env.example .env
 pnpm db:migrate
 
-# 4. Importar malha oficial de municípios do IBGE (ex.: Rondônia) e popular usuários iniciais
-pnpm ibge:import -- --uf=RO
+# 4. Importar malha oficial de municípios do IBGE (todas as UFs) e popular usuários iniciais
+pnpm ibge:import -- --uf=ALL
 pnpm db:seed
 
 # 5. Em dois terminais, iniciar a API HTTP e o Worker dedicado
@@ -219,9 +222,10 @@ docker compose --profile edge up -d traefik
 | `pnpm typecheck` | Verificação estrita de tipos (`tsc --noEmit`). |
 | `pnpm test` | Executa toda a suíte Vitest (`vitest run`). |
 | `pnpm test:coverage` | Executa a suíte com relatório de cobertura V8 (`vitest run --coverage`). |
-| `pnpm db:migrate` | Aplica sequencialmente as migrations `0001`..`0012` usando `DATABASE_MIGRATOR_URL`. |
+| `pnpm db:migrate` | Aplica sequencialmente as migrations `0001`..`0013` usando `DATABASE_MIGRATOR_URL`. |
 | `pnpm db:seed` | Cria os operadores iniciais (`admin`, `analyst`, `auditor`) de forma idempotente. |
-| `pnpm ibge:import -- --uf=RO` | Importa malha oficial estadual e municipal da API de Malhas do IBGE v3 para o PostGIS. |
+| `pnpm ibge:import -- --uf=RO` | Importa malha oficial estadual e municipal da API de Malhas do IBGE v3 para o PostGIS. Aceita lista (`--uf=RO,MT`) ou `--uf=ALL` (27 UFs). |
+| `pnpm playwright:install` | Baixa o Chromium usado pelo motor cartográfico (necessário para rodar o worker localmente). |
 | `pnpm openapi:export` | Exporta `openapi/openapi.v1.json` em modo `dryRun` (sem conectar em DB/Redis). |
 
 ---
@@ -237,6 +241,7 @@ docker compose --profile edge up -d traefik
 | **Cases** | `POST /cases`, `GET /cases`, `GET /cases/:caseId`, `PATCH /cases/:caseId` | `analyst` (escrita) / Todos autenticados (leitura) |
 | **Scenes** | `POST /cases/:caseId/scenes/search`, `GET /cases/:caseId/scenes/preview` | `analyst` (`search`) / Todos autenticados (`preview`) |
 | **Runs** | `POST /cases/:caseId/runs`, `GET /runs/:runId`, `GET /runs/:runId/events` (SSE), `GET /runs/:runId/features`, `PATCH /runs/:runId/features/:featureId/review`, `GET /runs/:runId/rasters/:assetType` | `analyst` (criar/revisar) / Todos autenticados (consulta/SSE/raster) |
+| **Series** | `POST /cases/:caseId/series` (202, Idempotency-Key), `GET /cases/:caseId/series`, `GET /series/:seriesId` | `analyst` (criar) / Todos autenticados (consulta) |
 | **Exports & Integrity** | `POST /runs/:runId/export`, `GET /runs/:runId/export`, `GET /exports/:exportId/download`, `POST /integrity/verify` | `analyst` (solicitar export) / Todos autenticados (metadados/download/verificação) |
 | **Audit** | `GET /audit-logs` (paginação keyset por `cursorSeqId`) | `admin`, `auditor` |
 

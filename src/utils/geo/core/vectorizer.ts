@@ -252,7 +252,7 @@ function enforceRingWindingCartesian(ring: ReadonlyArray<Pt>, counterClockwise: 
 	return [...ordered, [ordered[0]![0], ordered[0]![1]]];
 }
 
-// Spec Parte I — Seção 5.3: Vetorização por Contorno de Arestas Orientadas na Grade de Pixels (suporte a buracos + sela + DP 5m)
+// Spec Parte I - Seção 5.3: Vetorização por Contorno de Arestas Orientadas na Grade de Pixels (suporte a buracos + sela + DP 5m)
 export function vectorizeComponentToPolygons(
 	component: ApprovedConnectedComponent,
 	grid: CanonicalGrid,

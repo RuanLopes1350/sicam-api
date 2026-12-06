@@ -1,4 +1,6 @@
 import type { FeatureClass, StacProvider } from '../../../config/db/schema/enums.js';
+import type { RunDataQuality, RunSceneDataQuality } from '../../../config/db/schema/runs.js';
+import { DomainError } from '../../helpers/domainError.js';
 import type { AlgorithmParams } from '../../../config/presets.js';
 import type { SafeFetchOptions } from '../../helpers/antiSsrfHttp.js';
 import type { AoiPolygonGeoJson } from '../../validation/caseValidation.js';
@@ -32,12 +34,51 @@ import {
 	type VectorizedFeaturePolygon,
 } from './vectorizer.js';
 
-export const GEO_CORE_ENGINE_VERSION = 'sicam-geo-core/1.0.0';
+export const GEO_CORE_ENGINE_VERSION = 'sicam-geo-core/1.1.0';
+
+// Cobertura mínima de dados raster dentro da AOI para a análise ser considerada utilizável.
+export const MIN_AOI_DATA_COVERAGE_PCT = 50;
+// Abaixo disso a execução é concluída, porém marcada como degradada (buracos de dados na AOI).
+export const DEGRADED_AOI_DATA_COVERAGE_PCT = 99;
+
+export function evaluateSceneDataQuality(
+	label: 'T0' | 'T1',
+	scene: CanonicalSceneBands,
+	aoiMask: Uint8Array,
+): RunSceneDataQuality {
+	let aoiPixels = 0;
+	let withData = 0;
+	for (let i = 0; i < aoiMask.length; i++) {
+		if (aoiMask[i] !== 1) continue;
+		aoiPixels++;
+		// scl == 0 só ocorre onde nenhum tile cobriu o pixel (NoData)
+		if (scene.scl[i] !== 0) withData++;
+	}
+	const coveragePct = aoiPixels > 0 ? Number(((withData / aoiPixels) * 100).toFixed(2)) : 0;
+
+	if (coveragePct < MIN_AOI_DATA_COVERAGE_PCT) {
+		const failures = scene.tileReports
+			.filter((t) => t.status !== 'used')
+			.map((t) => `${t.itemId}:${t.status}${t.detail ? `(${t.detail})` : ''}`)
+			.join('; ');
+		throw new DomainError(
+			'ERR_SCENE_DATA_INCOMPLETE',
+			`Cena ${label}: apenas ${coveragePct}% da AOI possui dados raster legíveis (mínimo ${MIN_AOI_DATA_COVERAGE_PCT}%).${failures ? ` Tiles: ${failures}` : ''}`.slice(0, 480),
+		);
+	}
+
+	return {
+		coveragePct,
+		tiles: scene.tileReports.map((t) => ({ ...t })),
+	};
+}
 
 export interface FilteredClassDistribution {
 	aoiTotalPixels: number;
 	validAnalyzedPixels: number;
 	cloudMaskedPixels: number;
+	// Pixels da AOI sem nenhum dado raster em T0 ou T1 (tile ausente/ilegível): NÃO são nuvem
+	noDataPixels: number;
 	deforestationPixels: number;
 	degradationPixels: number;
 	regrowthPixels: number;
@@ -46,6 +87,7 @@ export interface FilteredClassDistribution {
 	visibilityCompromisedWarning: boolean;
 	approxValidAnalyzedHa: number;
 	approxCloudMaskedHa: number;
+	approxNoDataHa: number;
 	approxDeforestationHa: number;
 	approxDegradationHa: number;
 	approxRegrowthHa: number;
@@ -68,6 +110,7 @@ export interface GeoCorePipelineResult {
 	t1: CanonicalSceneBands;
 	rawClassification: NdviClassificationResult;
 	postClassification: PostClassificationResult;
+	dataQuality: RunDataQuality;
 }
 
 function buildClassBinaryMask(classMap: Uint8Array, classCode: PixelClassCode): Uint8Array {
@@ -80,7 +123,7 @@ function buildClassBinaryMask(classMap: Uint8Array, classCode: PixelClassCode): 
 	return mask;
 }
 
-// Spec Parte I — Seções 5 e 6: Morfologia 3x3, CCL 8-vizinhos + MMU, Vetorização e 5 PNGs PNG lossless
+// Spec Parte I - Seções 5 e 6: Morfologia 3x3, CCL 8-vizinhos + MMU, Vetorização e 5 PNGs PNG lossless
 export async function executePostClassificationPipeline(params: {
 	grid: CanonicalGrid;
 	aoiMask: Uint8Array;
@@ -136,6 +179,7 @@ export async function executePostClassificationPipeline(params: {
 	let aoiTotalPixels = 0;
 	let validAnalyzedPixels = 0;
 	let cloudMaskedPixels = 0;
+	let noDataPixels = 0;
 	let deforestationPixels = 0;
 	let degradationPixels = 0;
 	let regrowthPixels = 0;
@@ -149,7 +193,12 @@ export async function executePostClassificationPipeline(params: {
 
 		if (rawClassification.classMap[i] === PIXEL_CLASS.CLOUD_OBSTRUCTED) {
 			filteredClassMap[i] = PIXEL_CLASS.CLOUD_OBSTRUCTED;
-			cloudMaskedPixels++;
+			// scl == 0 só ocorre onde nenhum tile cobriu o pixel: é ausência de dado, não nuvem
+			if (t0.scl[i] === 0 || t1.scl[i] === 0) {
+				noDataPixels++;
+			} else {
+				cloudMaskedPixels++;
+			}
 			continue;
 		}
 
@@ -176,6 +225,7 @@ export async function executePostClassificationPipeline(params: {
 		aoiTotalPixels,
 		validAnalyzedPixels,
 		cloudMaskedPixels,
+		noDataPixels,
 		deforestationPixels,
 		degradationPixels,
 		regrowthPixels,
@@ -184,6 +234,7 @@ export async function executePostClassificationPipeline(params: {
 		visibilityCompromisedWarning: cloudObstructionPct > 50,
 		approxValidAnalyzedHa: Number((validAnalyzedPixels * 0.01).toFixed(4)),
 		approxCloudMaskedHa: Number((cloudMaskedPixels * 0.01).toFixed(4)),
+		approxNoDataHa: Number((noDataPixels * 0.01).toFixed(4)),
 		approxDeforestationHa: Number((deforestationPixels * 0.01).toFixed(4)),
 		approxDegradationHa: Number((degradationPixels * 0.01).toFixed(4)),
 		approxRegrowthHa: Number((regrowthPixels * 0.01).toFixed(4)),
@@ -262,8 +313,36 @@ export async function runGeoCoreAnalysisPipeline(params: {
 		}),
 	]);
 
+	const t0Quality = evaluateSceneDataQuality('T0', t0, aoiMask);
+	const t1Quality = evaluateSceneDataQuality('T1', t1, aoiMask);
+	const warnings: string[] = [];
+	for (const [label, q] of [
+		['T0', t0Quality],
+		['T1', t1Quality],
+	] as const) {
+		if (q.coveragePct < DEGRADED_AOI_DATA_COVERAGE_PCT) {
+			warnings.push(`${label}: cobertura de dados na AOI de ${q.coveragePct}%.`);
+		}
+		for (const tile of q.tiles) {
+			if (tile.status === 'optical_unreadable' || tile.status === 'read_error') {
+				warnings.push(`${label}: tile ${tile.itemId} ignorado (${tile.status}).`);
+			}
+		}
+	}
+	const dataQuality: RunDataQuality = {
+		t0: t0Quality,
+		t1: t1Quality,
+		degraded: warnings.length > 0,
+		warnings,
+	};
+
 	if (params.onStage) {
-		await params.onStage('processing_ndvi', 'Calculando NDVI multitemporal e matriz de mudança.');
+		await params.onStage(
+			'processing_ndvi',
+			warnings.length > 0
+				? `Calculando NDVI multitemporal (ATENÇÃO - dados degradados: ${warnings.join(' ')})`
+				: 'Calculando NDVI multitemporal e matriz de mudança.',
+		);
 	}
 
 	const rawClassification = classifyMultitemporalNdvi({
@@ -284,6 +363,12 @@ export async function runGeoCoreAnalysisPipeline(params: {
 		onStage: params.onStage,
 	});
 
+	const { noDataPixels, aoiTotalPixels } = postClassification.filteredMetrics;
+	dataQuality.noDataPixels = noDataPixels;
+	dataQuality.aoiTotalPixels = aoiTotalPixels;
+	dataQuality.noDataPct =
+		aoiTotalPixels > 0 ? Number(((noDataPixels / aoiTotalPixels) * 100).toFixed(2)) : 0;
+
 	return {
 		engineVersion: GEO_CORE_ENGINE_VERSION,
 		grid,
@@ -292,5 +377,6 @@ export async function runGeoCoreAnalysisPipeline(params: {
 		t1,
 		rawClassification,
 		postClassification,
+		dataQuality,
 	};
 }

@@ -22,7 +22,7 @@ function extractCookieValue(setCookieHeader: string | string[] | undefined, cook
 	return undefined;
 }
 
-describe('Fase 1 — Infra PostGIS/Redis/S3 + Migrations + Auth/RBAC/Audit (Integração)', () => {
+describe('Fase 1 - Infra PostGIS/Redis/S3 + Migrations + Auth/RBAC/Audit (Integração)', () => {
 	let app: FastifyInstance;
 
 	beforeAll(async () => {

@@ -15,7 +15,7 @@ function assertMaskDimensions(
 	}
 }
 
-// Spec Parte I — Seção 5.1: Domínio permitido para dilatação (AOI=1 e sem nuvem/sombra/NoData)
+// Spec Parte I - Seção 5.1: Domínio permitido para dilatação (AOI=1 e sem nuvem/sombra/NoData)
 export function buildAllowedDomainMask(aoiMask: Uint8Array, classMap: Uint8Array): Uint8Array {
 	if (aoiMask.length !== classMap.length) {
 		throw new DomainError(
@@ -33,7 +33,7 @@ export function buildAllowedDomainMask(aoiMask: Uint8Array, classMap: Uint8Array
 	return allowed;
 }
 
-// Spec Parte I — Seção 5.1 (Passo 1): Erosão 3x3 com elemento estruturante em cruz (+)
+// Spec Parte I - Seção 5.1 (Passo 1): Erosão 3x3 com elemento estruturante em cruz (+)
 export function erodeCross3x3(binaryMask: Uint8Array, width: number, height: number): Uint8Array {
 	assertMaskDimensions(binaryMask, width, height, 'binaryMask');
 	const eroded = new Uint8Array(binaryMask.length);
@@ -61,7 +61,7 @@ export function erodeCross3x3(binaryMask: Uint8Array, width: number, height: num
 	return eroded;
 }
 
-// Spec Parte I — Seção 5.1 (Passo 2): Dilatação 3x3 em cruz restringida a AOI válida e livre de nuvem
+// Spec Parte I - Seção 5.1 (Passo 2): Dilatação 3x3 em cruz restringida a AOI válida e livre de nuvem
 export function dilateCross3x3(
 	erodedMask: Uint8Array,
 	width: number,
@@ -102,7 +102,7 @@ export function dilateCross3x3(
 	return dilated;
 }
 
-// Spec Parte I — Seção 5.1: Abertura Morfológica 3x3 (+) ou bypass quando kernelSize === 0
+// Spec Parte I - Seção 5.1: Abertura Morfológica 3x3 (+) ou bypass quando kernelSize === 0
 export function applyMorphologicalOpeningCross3x3(params: {
 	binaryMask: Uint8Array;
 	width: number;

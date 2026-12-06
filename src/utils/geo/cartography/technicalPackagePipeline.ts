@@ -208,7 +208,14 @@ export async function buildRunTechnicalPackage(
 		sha256: renderedPdf.pdfSha256,
 	};
 
-	const all15PackageFiles: ManifestFileEntry[] = [pdfEntry, ...analyticalManifestEntries];
+	const pngEntry: ManifestFileEntry = {
+		path: '01_carta_imagem_comparativa.png',
+		mimeType: 'image/png',
+		sizeBytes: renderedPdf.pngSizeBytes,
+		sha256: renderedPdf.pngSha256,
+	};
+
+	const allPackageFiles: ManifestFileEntry[] = [pdfEntry, pngEntry, ...analyticalManifestEntries];
 
 	const manifestArtifact = buildAuditManifestArtifact({
 		generatedAt: emittedAt,
@@ -273,7 +280,7 @@ export async function buildRunTechnicalPackage(
 		features: supplement.allFeatures,
 		datasetFingerprintSha256,
 		pdfSha256: renderedPdf.pdfSha256,
-		packageFiles: all15PackageFiles,
+		packageFiles: allPackageFiles,
 	});
 
 	if (params.onProgress) {
@@ -282,6 +289,7 @@ export async function buildRunTechnicalPackage(
 
 	const zipEntries = [
 		{ path: '01_carta_imagem_comparativa.pdf', buffer: renderedPdf.pdfBuffer },
+		{ path: '01_carta_imagem_comparativa.png', buffer: renderedPdf.pngBuffer },
 		...vectorTabularArtifacts.map((a) => ({ path: a.path, buffer: a.buffer })),
 		...rasterFileEntries.map((r) => ({ path: r.path, buffer: r.buffer })),
 		{ path: '05_manifesto_auditoria.json', buffer: manifestArtifact.buffer },

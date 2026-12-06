@@ -38,7 +38,7 @@ export interface RenderEvidenceRastersResult {
 const FALLBACK_VISIBLE_BOUNDS: [number, number] = [0.01, 0.22];
 const FALLBACK_NIR_BOUNDS: [number, number] = [0.02, 0.45];
 
-// Spec Parte I — Seção 6: Stretch P2–P98 pareado entre T0 e T1 usando exclusivamente pixels sem nuvem
+// Spec Parte I - Seção 6: Stretch P2-P98 pareado entre T0 e T1 usando exclusivamente pixels sem nuvem
 export function computePairedCleanStretchBounds(
 	bandT0: Float32Array,
 	sclT0: Uint8Array,
@@ -500,7 +500,7 @@ export async function upscaleEvidencePngProgressively(
 	});
 }
 
-// Spec Parte I — Seção 6: Geração dos 5 arquivos PNG lossless de evidência visual via sharp
+// Spec Parte I - Seção 6: Geração dos 5 arquivos PNG lossless de evidência visual via sharp
 export async function renderCanonicalEvidenceRasters(params: {
 	grid: CanonicalGrid;
 	t0: Pick<CanonicalSceneBands, 'blue' | 'green' | 'red' | 'nir' | 'scl'>;

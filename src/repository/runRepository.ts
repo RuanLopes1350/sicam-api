@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { type DbExecutor, getDb } from '../config/dbConfig.js';
 import { rasterAssets } from '../config/db/schema/artifacts.js';
 import { analysisCases } from '../config/db/schema/cases.js';
@@ -10,7 +10,7 @@ import type {
 	StacProvider,
 } from '../config/db/schema/enums.js';
 import { detectedFeatures } from '../config/db/schema/features.js';
-import { analysisRuns } from '../config/db/schema/runs.js';
+import { analysisRuns, type RunDataQuality } from '../config/db/schema/runs.js';
 import { users } from '../config/db/schema/users.js';
 import type { AlgorithmParams } from '../config/presets.js';
 import type { VectorizedFeaturePolygon } from '../utils/geo/core/vectorizer.js';
@@ -75,6 +75,10 @@ export interface CreateRunPersistInput {
 	algorithmParams: AlgorithmParams;
 	engineVersion: string;
 	executedBy: string;
+	// Vínculo opcional com a série multitemporal que originou esta comparação
+	seriesId?: string | null;
+	seriesFromEpochId?: string | null;
+	seriesToEpochId?: string | null;
 }
 
 export interface PersistRasterAssetInput {
@@ -162,6 +166,8 @@ export class RunRepository {
 					and(
 						eq(analysisRuns.executedBy, userId),
 						inArray(analysisRuns.status, [...ACTIVE_RUN_STATUSES]),
+						// Comparações geradas por séries têm limite próprio (séries ativas por usuário)
+						isNull(analysisRuns.seriesId),
 					),
 				);
 			return Number(row?.count ?? 0);
@@ -221,6 +227,9 @@ export class RunRepository {
 					algorithmParams: input.algorithmParams,
 					engineVersion: input.engineVersion,
 					executedBy: input.executedBy,
+					seriesId: input.seriesId ?? null,
+					seriesFromEpochId: input.seriesFromEpochId ?? null,
+					seriesToEpochId: input.seriesToEpochId ?? null,
 				})
 				.returning({
 					id: analysisRuns.id,
@@ -336,6 +345,8 @@ export class RunRepository {
 			aoiAreaHa: number;
 			aoiTotalPixels: number;
 			cloudMaskedPixels: number;
+			noDataPixels?: number;
+			dataQuality?: RunDataQuality | null;
 			rasters: PersistRasterAssetInput[];
 			features: VectorizedFeaturePolygon[];
 		},
@@ -502,7 +513,17 @@ export class RunRepository {
 							),
 						)
 					: 0;
-			const validAnalyzedHa = Number(Math.max(0, params.aoiAreaHa - cloudMaskedHa).toFixed(4));
+			// Pixels sem dado raster (tile ausente) não são "nuvem", mas também não foram analisados
+			const noDataHa =
+				params.aoiTotalPixels > 0 && params.noDataPixels
+					? Math.min(
+							params.aoiAreaHa,
+							(params.aoiAreaHa * params.noDataPixels) / params.aoiTotalPixels,
+						)
+					: 0;
+			const validAnalyzedHa = Number(
+				Math.max(0, params.aoiAreaHa - cloudMaskedHa - noDataHa).toFixed(4),
+			);
 			const stableHa = Number(
 				Math.max(0, validAnalyzedHa - deforestationHa - degradationHa - regrowthHa).toFixed(4),
 			);
@@ -518,6 +539,7 @@ export class RunRepository {
 					degradationHa: degradationHa.toFixed(4),
 					regrowthHa: regrowthHa.toFixed(4),
 					stableHa: stableHa.toFixed(4),
+					dataQuality: params.dataQuality ?? null,
 					errorCode: null,
 					errorDetail: null,
 				})
@@ -613,6 +635,7 @@ export class RunRepository {
 					isCustomParams: analysisRuns.isCustomParams,
 					algorithmParams: analysisRuns.algorithmParams,
 					engineVersion: analysisRuns.engineVersion,
+					dataQuality: analysisRuns.dataQuality,
 					validAnalyzedHa: analysisRuns.validAnalyzedHa,
 					cloudMaskedHa: analysisRuns.cloudMaskedHa,
 					deforestationHa: analysisRuns.deforestationHa,

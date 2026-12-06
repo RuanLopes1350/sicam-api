@@ -33,7 +33,7 @@ export function formatScaleDistanceLabel(meters: number): string {
 	return `${formattedM} m`;
 }
 
-// Spec Parte II — Seção 5.1: Barra de escala gráfica milimetricamente exata (largura física alvo ~40mm)
+// Spec Parte II - Seção 5.1: Barra de escala gráfica milimetricamente exata (largura física alvo ~40mm)
 export function computeGraphicScaleBar(
 	scaleDenominator: number,
 	paperFormat: PaperFormat = 'A3',

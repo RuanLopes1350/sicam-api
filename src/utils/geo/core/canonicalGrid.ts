@@ -19,7 +19,7 @@ export interface CanonicalGrid {
 	ringUtm: [number, number][];
 }
 
-// Spec Parte I — Seção 1.1: Grade métrica unificada (snap 10m, margem visual >= max(15%, 250m), trava Anti-OOM)
+// Spec Parte I - Seção 1.1: Grade métrica unificada (snap 10m, margem visual >= max(15%, 250m), trava Anti-OOM)
 export function createCanonicalGrid(
 	aoiGeoJson: AoiPolygonGeoJson,
 	utmSrid: number,
@@ -128,7 +128,7 @@ export function createCanonicalGrid(
 	};
 }
 
-// Spec Parte I — Seção 1.2: Conversão coordenada <-> pixel na Grade Canônica
+// Spec Parte I - Seção 1.2: Conversão coordenada <-> pixel na Grade Canônica
 export function utmToCol(grid: CanonicalGrid, easting: number): number {
 	return Math.floor((easting - grid.e0) / grid.pixelSizeM);
 }
@@ -145,7 +145,7 @@ export function rowToCenterN(grid: CanonicalGrid, row: number): number {
 	return grid.n1 - (row + 0.5) * grid.pixelSizeM;
 }
 
-// Spec Parte I — Seção 4.1: Máscara binária da AOI (0 = margem visual, 1 = dentro da AOI)
+// Spec Parte I - Seção 4.1: Máscara binária da AOI (0 = margem visual, 1 = dentro da AOI)
 export function buildCanonicalAoiMask(grid: CanonicalGrid): Uint8Array {
 	return rasterizePolygonScanline(grid.ringUtm, {
 		e0: grid.e0,

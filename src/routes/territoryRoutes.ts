@@ -5,6 +5,10 @@ import { ProblemDetailsSchema } from '../utils/helpers/problemDetails.js';
 import {
 	MunicipalitiesQuerySchema,
 	MunicipalitiesResponseSchema,
+	MunicipalityGeometrySchema,
+	MunicipalityIdParamsSchema,
+	StateUfParamsSchema,
+	TerritoryOutlineSchema,
 	StatesResponseSchema,
 } from '../utils/validation/territoryValidation.js';
 
@@ -43,5 +47,54 @@ export const territoryRoutes: FastifyPluginAsyncZod = async (app) => {
 			},
 		},
 		territoryController.listMunicipalities.bind(territoryController),
+	);
+
+	app.get(
+		'/territories/municipalities/:ibgeCode/geometry',
+		{
+			config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+			preHandler: [requireAuth(['admin', 'analyst', 'auditor'])],
+			schema: {
+				tags: ['Territories'],
+				summary: 'Divisão territorial real do município (malha IBGE simplificada) como Feature GeoJSON',
+				params: MunicipalityIdParamsSchema,
+				response: {
+					200: MunicipalityGeometrySchema,
+					400: ProblemDetailsSchema,
+					401: ProblemDetailsSchema,
+					404: ProblemDetailsSchema,
+				},
+			},
+		},
+		territoryController.getMunicipalityGeometry.bind(territoryController),
+	);
+
+	app.get(
+		'/territories/states/:uf/geometry',
+		{
+			config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+			preHandler: [requireAuth(['admin', 'analyst', 'auditor'])],
+			schema: {
+				tags: ['Territories'],
+				summary: 'Contorno da UF (malha IBGE simplificada) como Feature GeoJSON',
+				params: StateUfParamsSchema,
+				response: { 200: TerritoryOutlineSchema, 400: ProblemDetailsSchema, 401: ProblemDetailsSchema, 404: ProblemDetailsSchema },
+			},
+		},
+		territoryController.getStateOutline.bind(territoryController),
+	);
+
+	app.get(
+		'/territories/country/geometry',
+		{
+			config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+			preHandler: [requireAuth(['admin', 'analyst', 'auditor'])],
+			schema: {
+				tags: ['Territories'],
+				summary: 'Fronteira nacional (contorno da união das UFs) como Feature GeoJSON',
+				response: { 200: TerritoryOutlineSchema, 401: ProblemDetailsSchema, 404: ProblemDetailsSchema },
+			},
+		},
+		territoryController.getCountryOutline.bind(territoryController),
 	);
 };

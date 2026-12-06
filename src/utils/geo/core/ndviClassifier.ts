@@ -177,7 +177,7 @@ export interface NdviClassificationResult {
 	metrics: NdviClassificationMetrics;
 }
 
-// Spec Parte I — Seções 4.2 e 4.3 + RN-03 + RN-04: Matriz de classificação ΔNDVI sobre pixels válidos na AOI
+// Spec Parte I - Seções 4.2 e 4.3 + RN-03 + RN-04: Matriz de classificação ΔNDVI sobre pixels válidos na AOI
 export function classifyMultitemporalNdvi(params: {
 	t0: Pick<CanonicalSceneBands, 'red' | 'nir' | 'scl'>;
 	t1: Pick<CanonicalSceneBands, 'red' | 'nir' | 'scl'>;

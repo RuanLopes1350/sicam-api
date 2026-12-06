@@ -2,6 +2,7 @@ import { withTransaction } from '../config/dbConfig.js';
 import type { IntersectedMunicipalityInfo } from '../config/db/schema/cases.js';
 import { env } from '../config/env.js';
 import caseRepository from '../repository/caseRepository.js';
+import { createCanonicalGrid } from '../utils/geo/core/canonicalGrid.js';
 import { DomainError } from '../utils/helpers/domainError.js';
 import type { AuthenticatedUser, RequestClientContext } from '../utils/helpers/requestGuard.js';
 import { sanitizePlainText } from '../utils/helpers/sanitizer.js';
@@ -23,7 +24,7 @@ const BRAZIL_BOUNDS = {
 } as const;
 
 function validateAoiPolygonStructure(aoi: AoiPolygonGeoJson): void {
-	// 1. Proíbe polígonos vazios ou com anéis internos (buracos) — OpenAPI Seção 3 (Módulo 4)
+	// 1. Proíbe polígonos vazios ou com anéis internos (buracos) - OpenAPI Seção 3 (Módulo 4)
 	if (aoi.coordinates.length !== 1) {
 		throw new DomainError(
 			'ERR_INVALID_GEOMETRY',
@@ -293,6 +294,29 @@ class CaseService {
 					],
 				},
 			);
+		}
+
+		// Fail-fast: a mesma grade canônica de 10 m usada pelo worker precisa caber no teto de pixels.
+		// Evita aceitar a AOI e só falhar depois, na fila (ERR_GRID_PIXEL_LIMIT_EXCEEDED).
+		try {
+			createCanonicalGrid(input.aoiGeoJson, geoEval.utmSrid);
+		} catch (err) {
+			if (err instanceof DomainError && err.errorCode === 'ERR_GRID_PIXEL_LIMIT_EXCEEDED') {
+				throw new DomainError(
+					'ERR_GRID_PIXEL_LIMIT_EXCEEDED',
+					`A AOI (${geoEval.areaHa} ha) excede a capacidade de processamento da grade de 10 m (teto de ${env.GEO_MAX_PIXELS_GUARD} pixels, incluindo margem cartográfica). Reduza a área ou divida em mais de um caso.`,
+					{
+						invalidParams: [
+							{
+								field: 'aoiGeoJson',
+								reason: 'GRID_PIXEL_LIMIT_EXCEEDED',
+								meta: { calculatedHa: geoEval.areaHa, maxPixels: env.GEO_MAX_PIXELS_GUARD },
+							},
+						],
+					},
+				);
+			}
+			throw err;
 		}
 
 		const territoryEval = await caseRepository.findTerritoryOverlaps(

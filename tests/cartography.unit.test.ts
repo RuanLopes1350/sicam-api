@@ -53,7 +53,7 @@ function makeUtmBoxAoi(
 	};
 }
 
-describe('Task API-09 — Motor Cartográfico A4/A3 (300 DPI) — Testes Unitários', () => {
+describe('Task API-09 - Motor Cartográfico A4/A3 (300 DPI) - Testes Unitários', () => {
 	describe('1. Sistema de Medidas Físicas e Escala Cartográfica Travada', () => {
 		it('deve validar somas milimétricas exatas de A3 e A4 e escolher escala travada determinística', () => {
 			for (const fmt of ['A3', 'A4'] as const) {

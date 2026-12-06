@@ -45,7 +45,7 @@ export async function runSeed(): Promise<void> {
 		const existing = await userRepository.findByEmailWithHash(op.email);
 
 		if (existing) {
-			logger.info({ email: op.email, role: op.role }, 'Operador seed já existe — mantido.');
+			logger.info({ email: op.email, role: op.role }, 'Operador seed já existe - mantido.');
 			continue;
 		}
 
