@@ -1,4 +1,4 @@
-# ADR-08 & Contrato OpenAPI 3.1 (Seção 4.1) — Traefik v3 Edge Router + SSE Transport
+# ADR-08 & Contrato OpenAPI 3.1 (Seção 4.1) - Traefik v3 Edge Router + SSE Transport
 http:
   middlewares:
     security-headers:

@@ -122,6 +122,33 @@ export const RasterAssetItemSchema = z
 	})
 	.strict();
 
+export const RunSceneDataQualitySchema = z
+	.object({
+		coveragePct: z.number(),
+		tiles: z.array(
+			z
+				.object({
+					itemId: z.string(),
+					status: z.enum(['used', 'outside_window', 'optical_unreadable', 'read_error']),
+					detail: z.string().optional(),
+				})
+				.strict(),
+		),
+	})
+	.strict();
+
+export const RunDataQualitySchema = z
+	.object({
+		t0: RunSceneDataQualitySchema,
+		t1: RunSceneDataQualitySchema,
+		degraded: z.boolean(),
+		warnings: z.array(z.string()),
+		noDataPct: z.number().optional(),
+		noDataPixels: z.number().optional(),
+		aoiTotalPixels: z.number().optional(),
+	})
+	.strict();
+
 export const RunDetailResponseSchema = z
 	.object({
 		id: z.string().uuid(),
@@ -135,11 +162,22 @@ export const RunDetailResponseSchema = z
 		isCustomParams: z.boolean(),
 		algorithmParams: CustomAlgorithmParamsSchema,
 		engineVersion: z.string(),
+		// Cobertura de dados raster dentro da AOI e tiles ignorados (null em execuções anteriores à migration 0013)
+		dataQuality: RunDataQualitySchema.nullable(),
 		summary: RunAreaSummarySchema,
 		rasterAssets: z.array(RasterAssetItemSchema),
 		executedBy: CaseOperatorSummarySchema,
 		errorCode: z.string().nullable(),
 		errorDetail: z.string().nullable(),
+		// Preenchido quando a última tentativa de emissão do pacote falhou e a execução voltou
+		// para 'ready_for_review' (pode ser reexportada). null caso contrário.
+		exportFailure: z
+			.object({
+				errorCode: z.string(),
+				errorDetail: z.string().nullable(),
+			})
+			.strict()
+			.nullable(),
 		queuedAt: z.string().datetime(),
 		startedAt: z.string().datetime().nullable(),
 		finishedAt: z.string().datetime().nullable(),

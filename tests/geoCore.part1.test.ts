@@ -142,7 +142,7 @@ function createMockRangeFetch(
 	};
 }
 
-describe('Task API-06 — Motor Científico geo-core Parte 1', () => {
+describe('Task API-06 - Motor Científico geo-core Parte 1', () => {
 	describe('1. CanonicalGrid (10 m snap, margem 15%/250m e trava Anti-OOM)', () => {
 		it('deve aplicar margem mínima de 250 m em quadrante de 1 ha, alinhar a múltiplos de 10 m e converter coordenadas', () => {
 			// 100 m x 100 m = 1 ha em UTM 20S (EPSG:31980)
@@ -664,6 +664,12 @@ describe('Task API-06 — Motor Científico geo-core Parte 1', () => {
 			});
 
 			expect(result.radiometryAudit.length).toBe(2);
+			const statusById = Object.fromEntries(result.tileReports.map((t) => [t.itemId, t.status]));
+			expect(statusById).toEqual({
+				TILE_1: 'used',
+				TILE_2: 'used',
+				TILE_FAR: 'outside_window',
+			});
 			// O tile distante só teve seu cabeçalho SCL lido e não disparou leitura de bandas ópticas
 			expect(requestedUrls.some((u) => u.startsWith(`${farPrefix}/b0`))).toBe(false);
 
@@ -679,6 +685,70 @@ describe('Task API-06 — Motor Científico geo-core Parte 1', () => {
 			expect(result.scl[eastIdx]).toBe(5);
 			expect(result.red[eastIdx]).toBeCloseTo(0.25, 3);
 			expect(result.nir[eastIdx]).toBeCloseTo(0.12, 3);
+		});
+
+		it('deve registrar read_error (sem derrubar a leitura) quando uma banda óptica do tile falha no servidor', async () => {
+			const aoi = makeUtmBoxAoiGeoJson(804000, 8594000, 804200, 8594200, 31980);
+			const grid = createCanonicalGrid(aoi, 31980);
+			const originX = grid.e0 - 40;
+			const originY = grid.n1 + 40;
+			const optWidth = grid.width + 8;
+			const optHeight = grid.height + 8;
+			const prefix = 'https://sentinel-cogs.s3.us-west-2.amazonaws.com/broken';
+			const optical = (v: number) =>
+				buildUint16GeoTiff({
+					originX,
+					originY,
+					pixelSize: 10,
+					width: optWidth,
+					height: optHeight,
+					projectedEpsg: 32720,
+					fillFn: () => v,
+				});
+			const files: Record<string, ArrayBuffer> = {
+				[`${prefix}/scl.tif`]: buildUint8SclGeoTiff({
+					originX,
+					originY,
+					pixelSize: 20,
+					width: Math.ceil(optWidth / 2),
+					height: Math.ceil(optHeight / 2),
+					projectedEpsg: 32720,
+					fillFn: () => 4,
+				}),
+				[`${prefix}/b02.tif`]: optical(1000),
+				[`${prefix}/b03.tif`]: optical(1000),
+				[`${prefix}/b04.tif`]: optical(1000),
+				// b08 ausente no servidor -> 404
+			};
+			const item: StacItemRaw = {
+				id: 'BROKEN_TILE',
+				properties: { 's2:processing_baseline': '05.11' },
+				assets: {
+					blue: { href: `${prefix}/b02.tif`, 'raster:bands': [{ scale: 0.0001, offset: -0.1, nodata: 0 }] },
+					green: { href: `${prefix}/b03.tif`, 'raster:bands': [{ scale: 0.0001, offset: -0.1, nodata: 0 }] },
+					red: { href: `${prefix}/b04.tif`, 'raster:bands': [{ scale: 0.0001, offset: -0.1, nodata: 0 }] },
+					nir: { href: `${prefix}/b08.tif`, 'raster:bands': [{ scale: 0.0001, offset: -0.1, nodata: 0 }] },
+					scl: { href: `${prefix}/scl.tif` },
+				},
+			};
+
+			const result = await readCanonicalSceneBands({
+				grid,
+				provider: 'aws_earth_search',
+				items: [item],
+				safeFetchOptions: {
+					lookupFn: async () => [{ address: '52.218.10.20', family: 4 }],
+					fetchFn: createMockRangeFetch(files),
+					maxAttempts: 1,
+				},
+			});
+
+			expect(result.tileReports).toHaveLength(1);
+			expect(result.tileReports[0]?.itemId).toBe('BROKEN_TILE');
+			expect(result.tileReports[0]?.status).toBe('read_error');
+			expect(result.radiometryAudit).toHaveLength(0);
+			// Nenhum pixel preenchido: o chamador (pipeline) deve detectar cobertura 0% e falhar/rotular
+			expect(result.scl.every((v) => v === 0)).toBe(true);
 		});
 
 		it('deve reprojetar corretamente no Caso Geral (projeção Albers EPSG:102033 do INPE BDC)', async () => {

@@ -9,7 +9,7 @@ import { closeRedis } from '../src/config/redisConfig.js';
 import { closeS3, ensurePrivateBucket } from '../src/config/s3Config.js';
 import { runSeed } from '../src/seeds/index.js';
 
-describe('Task API-04 — Gestão de Casos e Validação Espacial Zero Trust da AOI (Integração)', () => {
+describe('Task API-04 - Gestão de Casos e Validação Espacial Zero Trust da AOI (Integração)', () => {
 	let app: FastifyInstance;
 	let analystToken: string;
 	let adminToken: string;
@@ -125,7 +125,7 @@ describe('Task API-04 — Gestão de Casos e Validação Espacial Zero Trust da 
 			url: '/api/v1/cases',
 			headers: { authorization: `Bearer ${analystToken}` },
 			payload: {
-				title: 'Monitoramento Setor Sul — Gleba 04',
+				title: 'Monitoramento Setor Sul - Gleba 04',
 				externalRef: 'PROC-2026-0891',
 				description: 'Verificação multitemporal na região de Vilhena.',
 				aoiGeoJson: {
@@ -233,7 +233,7 @@ describe('Task API-04 — Gestão de Casos e Validação Espacial Zero Trust da 
 		}
 	});
 
-	it('deve rejeitar geometrias inválidas, buracos, auto-interseção, >500 vértices, área fora de [0.5, 50000] ha e UF não coberta', async () => {
+	it('deve rejeitar geometrias inválidas, buracos, auto-interseção, >500 vértices e área fora de [0.5, 50000] ha', async () => {
 		// 1. Tipo diferente de Polygon -> 422 ERR_INVALID_GEOMETRY
 		const multiPolyRes = await app.inject({
 			method: 'POST',
@@ -376,30 +376,204 @@ describe('Task API-04 — Gestão de Casos e Validação Espacial Zero Trust da 
 		});
 		expect(hugeAreaRes.statusCode).toBe(422);
 		expect(hugeAreaRes.json().code).toBe('ERR_AOI_AREA_OUT_OF_BOUNDS');
+	});
 
-		// 7. Polígono válido em UF não importada (ex: Mato Grosso / São Paulo -47.5, -22.5) -> 422 ERR_UF_NOT_COVERED
-		const uncoveredUfRes = await app.inject({
-			method: 'POST',
-			url: '/api/v1/cases',
-			headers: { authorization: `Bearer ${analystToken}` },
-			payload: {
-				title: 'UF Não Coberta',
-				aoiGeoJson: {
-					type: 'Polygon',
-					coordinates: [
-						[
-							[-47.5, -22.5],
-							[-47.48, -22.5],
-							[-47.48, -22.48],
-							[-47.5, -22.48],
-							[-47.5, -22.5],
-						],
+	it('deve permitir AOIs intermunicipais e interestaduais e recusar AOI fora de qualquer UF importada (ERR_UF_NOT_COVERED)', async () => {
+		const pool = getPool();
+		const createdCaseIds: string[] = [];
+
+		const mtPoly = JSON.stringify({
+			type: 'MultiPolygon',
+			coordinates: [
+				[
+					[
+						[-60.06, -12.95],
+						[-59.5, -12.95],
+						[-59.5, -12.45],
+						[-60.06, -12.45],
+						[-60.06, -12.95],
 					],
-				},
-			},
+				],
+			],
 		});
-		expect(uncoveredUfRes.statusCode).toBe(422);
-		expect(uncoveredUfRes.json().code).toBe('ERR_UF_NOT_COVERED');
+		const chupinguaiaPoly = JSON.stringify({
+			type: 'MultiPolygon',
+			coordinates: [
+				[
+					[
+						[-60.95, -12.95],
+						[-60.45, -12.95],
+						[-60.45, -12.45],
+						[-60.95, -12.45],
+						[-60.95, -12.95],
+					],
+				],
+			],
+		});
+
+		// Isolamento: o banco local pode conter a malha real do IBGE. Só insere (e depois remove)
+		// o que este teste criou, sem tocar em registros pré-existentes.
+		const stateExisted = await pool.query("SELECT 1 FROM ibge_states WHERE uf_code = 'MT'");
+		const munExisting = await pool.query(
+			"SELECT ibge_code FROM ibge_municipalities WHERE ibge_code IN ('1100924', '5103304')",
+		);
+		const preexistingMunCodes = new Set(munExisting.rows.map((r) => String(r.ibge_code).trim()));
+		const insertedMunCodes = ['1100924', '5103304'].filter((c) => !preexistingMunCodes.has(c));
+		const insertedMt = stateExisted.rowCount === 0;
+
+		if (insertedMt) {
+			await pool.query(
+				`
+      INSERT INTO ibge_states (uf_code, ibge_state_id, name, geom_4674, geom_simplified_4674, dataset_version)
+      VALUES (
+        'MT', 51, 'Mato Grosso',
+        ST_SetSRID(ST_GeomFromGeoJSON($1), 4674),
+        ST_SetSRID(ST_GeomFromGeoJSON($1), 4674),
+        'IBGE_BR_UF_2024'
+      )
+      ON CONFLICT (uf_code) DO NOTHING;
+      `,
+				[mtPoly],
+			);
+		}
+
+		if (insertedMunCodes.length > 0) {
+			await pool.query(
+				`
+      INSERT INTO ibge_municipalities (ibge_code, uf_code, name, geom_4674, geom_simplified_4674, dataset_version)
+      SELECT v.ibge_code, v.uf_code, v.name,
+             ST_SetSRID(ST_GeomFromGeoJSON(v.geojson), 4674),
+             ST_SetSRID(ST_GeomFromGeoJSON(v.geojson), 4674),
+             'IBGE_BR_MUN_2024'
+      FROM (VALUES
+        ('1100924', 'RO', 'Chupinguaia', $1::text),
+        ('5103304', 'MT', 'Comodoro', $2::text)
+      ) AS v(ibge_code, uf_code, name, geojson)
+      WHERE v.ibge_code = ANY($3::text[])
+      ON CONFLICT (ibge_code) DO NOTHING;
+      `,
+				[chupinguaiaPoly, mtPoly, insertedMunCodes],
+			);
+		}
+
+		try {
+			// 1. AOI cruzando divisa entre dois municípios da mesma UF (Vilhena/RO e Chupinguaia/RO na lon -60.45)
+			const interMunicipalRes = await app.inject({
+				method: 'POST',
+				url: '/api/v1/cases',
+				headers: { authorization: `Bearer ${analystToken}` },
+				payload: {
+					title: 'AOI Intermunicipal Vilhena-Chupinguaia',
+					aoiGeoJson: {
+						type: 'Polygon',
+						coordinates: [
+							[
+								[-60.47, -12.72],
+								[-60.42, -12.72],
+								[-60.42, -12.68],
+								[-60.47, -12.68],
+								[-60.47, -12.72],
+							],
+						],
+					},
+				},
+			});
+			expect(interMunicipalRes.statusCode).toBe(201);
+			const interMunBody = interMunicipalRes.json();
+			createdCaseIds.push(interMunBody.id as string);
+			expect(interMunBody.stateUf).toBe('RO');
+			expect(interMunBody.intersectedMunicipalities.map((m: { ibgeCode: string }) => m.ibgeCode)).toEqual(
+				expect.arrayContaining(['1100304', '1100924']),
+			);
+
+			// 2. AOI cruzando divisa interestadual (Vilhena/RO e Comodoro/MT na lon -60.06)
+			const interStateRes = await app.inject({
+				method: 'POST',
+				url: '/api/v1/cases',
+				headers: { authorization: `Bearer ${analystToken}` },
+				payload: {
+					title: 'AOI Interestadual RO-MT',
+					aoiGeoJson: {
+						type: 'Polygon',
+						coordinates: [
+							[
+								[-60.1, -12.72],
+								[-60.04, -12.72],
+								[-60.04, -12.68],
+								[-60.1, -12.68],
+								[-60.1, -12.72],
+							],
+						],
+					},
+				},
+			});
+			expect(interStateRes.statusCode).toBe(201);
+			const interStateBody = interStateRes.json();
+			createdCaseIds.push(interStateBody.id as string);
+			expect(['RO', 'MT']).toContain(interStateBody.stateUf);
+			expect(interStateBody.intersectedMunicipalities.map((m: { ufCode: string }) => m.ufCode)).toEqual(
+				expect.arrayContaining(['RO', 'MT']),
+			);
+
+			// Filtro pela UF secundária deve encontrar o caso interestadual
+			const secondaryUf = interStateBody.stateUf === 'RO' ? 'MT' : 'RO';
+			const listBySecondaryUf = await app.inject({
+				method: 'GET',
+				url: `/api/v1/cases?stateUf=${secondaryUf}`,
+				headers: { authorization: `Bearer ${adminToken}` },
+			});
+			expect(listBySecondaryUf.statusCode).toBe(200);
+			expect(
+				(listBySecondaryUf.json().items as Array<{ id: string }>).some(
+					(c) => c.id === interStateBody.id,
+				),
+			).toBe(true);
+
+			// 3. AOI fora de qualquer UF com malha importada (ex.: Argentina) -> 422 ERR_UF_NOT_COVERED
+			const uncoveredRes = await app.inject({
+				method: 'POST',
+				url: '/api/v1/cases',
+				headers: { authorization: `Bearer ${analystToken}` },
+				payload: {
+					title: 'AOI Fora de UF Importada',
+					aoiGeoJson: {
+						type: 'Polygon',
+						coordinates: [
+							[
+								[-64.22, -31.42],
+								[-64.18, -31.42],
+								[-64.18, -31.38],
+								[-64.22, -31.38],
+								[-64.22, -31.42],
+							],
+						],
+					},
+				},
+			});
+			expect(uncoveredRes.statusCode).toBe(422);
+			expect(uncoveredRes.json().code).toBe('ERR_UF_NOT_COVERED');
+		} finally {
+			const cleanupClient = new pg.Client({ connectionString: env.DATABASE_MIGRATOR_URL });
+			await cleanupClient.connect();
+			try {
+				if (createdCaseIds.length > 0) {
+					await cleanupClient.query('DELETE FROM analysis_cases WHERE id = ANY($1::uuid[])', [
+						createdCaseIds,
+					]);
+				}
+				if (insertedMunCodes.length > 0) {
+					await cleanupClient.query(
+						'DELETE FROM ibge_municipalities WHERE ibge_code = ANY($1::text[])',
+						[insertedMunCodes],
+					);
+				}
+				if (insertedMt) {
+					await cleanupClient.query("DELETE FROM ibge_states WHERE uf_code = 'MT'");
+				}
+			} finally {
+				await cleanupClient.end();
+			}
+		}
 	});
 
 	it('deve permitir PATCH apenas em metadados textuais e garantir imutabilidade absoluta da AOI na API e no Banco', async () => {
@@ -432,7 +606,7 @@ describe('Task API-04 — Gestão de Casos e Validação Espacial Zero Trust da 
 			url: `/api/v1/cases/${created.id}`,
 			headers: { authorization: `Bearer ${analystToken}` },
 			payload: {
-				title: 'Caso Atualizado — Gleba Revisada',
+				title: 'Caso Atualizado - Gleba Revisada',
 				externalRef: 'OFICIO-44/2026',
 			},
 		});
@@ -440,7 +614,7 @@ describe('Task API-04 — Gestão de Casos e Validação Espacial Zero Trust da 
 		expect(patchOk.json()).toMatchObject({
 			id: created.id,
 			protocolCode: created.protocolCode,
-			title: 'Caso Atualizado — Gleba Revisada',
+			title: 'Caso Atualizado - Gleba Revisada',
 			externalRef: 'OFICIO-44/2026',
 			aoiAreaHa: created.aoiAreaHa,
 		});

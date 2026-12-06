@@ -1,4 +1,4 @@
-# Multi-stage Dockerfile — sicam-api (HTTP Server + BullMQ Geo/Cartography Worker)
+# Multi-stage Dockerfile - sicam-api (HTTP Server + BullMQ Geo/Cartography Worker)
 FROM node:22-bookworm-slim AS base
 ENV COREPACK_ENABLE_STRICT=0
 RUN corepack enable && corepack prepare pnpm@9.7.0 --activate

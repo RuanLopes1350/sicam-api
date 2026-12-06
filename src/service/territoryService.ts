@@ -1,6 +1,7 @@
 import { logger } from '../config/loggerConfig.js';
 import territoryRepository from '../repository/territoryRepository.js';
-import { MunicipalitiesQuerySchema } from '../utils/validation/territoryValidation.js';
+import { DomainError } from '../utils/helpers/domainError.js';
+import { MunicipalitiesQuerySchema, MunicipalityIdParamsSchema, StateUfParamsSchema } from '../utils/validation/territoryValidation.js';
 
 interface IbgeStateApiInfo {
 	id: number;
@@ -57,9 +58,47 @@ class TerritoryService {
 				ufCode: r.ufCode,
 				ibgeStateId: r.ibgeStateId,
 				name: r.name,
+				bbox: [Number(r.minLon.toFixed(5)), Number(r.minLat.toFixed(5)), Number(r.maxLon.toFixed(5)), Number(r.maxLat.toFixed(5))] as [number, number, number, number],
 				datasetVersion: r.datasetVersion,
 				importedAt: r.importedAt.toISOString(),
 			})),
+		};
+	}
+
+	async getStateOutline(rawParams: unknown) {
+		const { uf } = StateUfParamsSchema.parse(rawParams);
+		const row = await territoryRepository.findStateGeometry(uf);
+		if (!row) throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'UF não encontrada na malha IBGE carregada.');
+		return {
+			type: 'Feature' as const,
+			properties: { kind: 'state' as const, name: row.name },
+			geometry: JSON.parse(row.geometryJson) as { type: string; coordinates: unknown },
+		};
+	}
+
+	private countryOutlineCache: { type: 'Feature'; properties: { kind: 'country'; name: string }; geometry: { type: string; coordinates: unknown } } | null = null;
+
+	async getCountryOutline() {
+		if (!this.countryOutlineCache) {
+			const json = await territoryRepository.findCountryOutline();
+			if (!json) throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Malha nacional indisponível.');
+			this.countryOutlineCache = {
+				type: 'Feature',
+				properties: { kind: 'country', name: 'Brasil' },
+				geometry: JSON.parse(json) as { type: string; coordinates: unknown },
+			};
+		}
+		return this.countryOutlineCache;
+	}
+
+	async getMunicipalityGeometry(rawParams: unknown) {
+		const { ibgeCode } = MunicipalityIdParamsSchema.parse(rawParams);
+		const row = await territoryRepository.findMunicipalityGeometry(ibgeCode);
+		if (!row) throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Município não encontrado na malha IBGE carregada.');
+		return {
+			type: 'Feature' as const,
+			properties: { ibgeCode: row.ibgeCode, name: row.name, ufCode: row.ufCode },
+			geometry: JSON.parse(row.geometryJson) as { type: string; coordinates: unknown },
 		};
 	}
 

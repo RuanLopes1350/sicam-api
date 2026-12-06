@@ -36,7 +36,7 @@ interface ComponentAccumulator {
 	maxRow: number;
 }
 
-// Spec Parte I — Seção 5.2: Two-Pass CCL 8-Vizinhos (Union-Find + Path Compression) + MMU + Agregação Espectral
+// Spec Parte I - Seção 5.2: Two-Pass CCL 8-Vizinhos (Union-Find + Path Compression) + MMU + Agregação Espectral
 export function extractApprovedComponents8Conn(params: {
 	binaryMask: Uint8Array;
 	width: number;

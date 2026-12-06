@@ -52,7 +52,7 @@ function extendBoundsFromGeom(
 	}
 }
 
-// Spec Parte II — Seção 5.2: Encarte vetorial dinâmico IBGE em SVG com correção cos(φ_média)
+// Spec Parte II - Seção 5.2: Encarte vetorial dinâmico IBGE em SVG com correção cos(φ_média)
 export function renderIbgeInsetMapSvg(input: IbgeInsetInput): string {
 	const {
 		widthMm,

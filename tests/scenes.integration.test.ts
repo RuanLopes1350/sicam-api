@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { writeArrayBuffer } from 'geotiff';
 import pg from 'pg';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { closeDb } from '../src/config/dbConfig.js';
@@ -12,6 +13,11 @@ import { runSeed } from '../src/seeds/index.js';
 import sceneService from '../src/service/sceneService.js';
 import { projectCoords } from '../src/utils/geo/projRegistry.js';
 import { computeAoiSclMetrics } from '../src/utils/geo/sclAnalyzer.js';
+import {
+	renderAoiCenteredScenePreview,
+	SCENE_PREVIEW_HEIGHT,
+	SCENE_PREVIEW_WIDTH,
+} from '../src/utils/geo/scenePreviewRenderer.js';
 import {
 	normalizeStacItem,
 	type NormalizedStacItem,
@@ -97,7 +103,7 @@ function createRangeMockFetch(filesByUrl: Record<string, ArrayBuffer>): typeof g
 	};
 }
 
-describe('Task API-05 — Anti-SSRF, Leitura COG SCL e Busca STAC Multitemporal', () => {
+describe('Task API-05 - Anti-SSRF, Leitura COG SCL e Busca STAC Multitemporal', () => {
 	let app: FastifyInstance;
 	let analystToken: string;
 	let auditorToken: string;
@@ -576,5 +582,129 @@ describe('Task API-05 — Anti-SSRF, Leitura COG SCL e Busca STAC Multitemporal'
 		});
 		expect(failingRes.statusCode).toBe(502);
 		expect(failingRes.json().code).toBe('ERR_UPSTREAM_STAC_UNAVAILABLE');
+	});
+
+	it('deve gerar miniatura PNG 16:9 (480x270) centrada na AOI compondo mosaico multi-tile com borda NoData + INPE BDC N0513', async () => {
+		const buildUint16BandGeoTiff = (params: {
+			originE: number;
+			originN: number;
+			pixelSizeM: number;
+			width: number;
+			height: number;
+			fillValue: number;
+		}): ArrayBuffer => {
+			const values = new Uint16Array(params.width * params.height).fill(params.fillValue);
+			return writeArrayBuffer(values, {
+				width: params.width,
+				height: params.height,
+				BitsPerSample: [16],
+				SampleFormat: [1],
+				SamplesPerPixel: 1,
+				PhotometricInterpretation: 1,
+				ModelPixelScale: [params.pixelSizeM, params.pixelSizeM, 0],
+				ModelTiepoint: [0, 0, 0, params.originE, params.originN, 0],
+				ProjectedCSTypeGeoKey: 32720,
+				GTModelTypeGeoKey: 1,
+				GTRasterTypeGeoKey: 1,
+			});
+		};
+
+		const [eMin, nMin] = projectCoords('EPSG:4674', 'EPSG:31980', -60.2, -12.7);
+		const [eMax, nMax] = projectCoords('EPSG:4674', 'EPSG:31980', -60.16, -12.66);
+		const originE = Math.floor((eMin - 5000) / 10) * 10;
+		const originN = Math.ceil((nMax + 5000) / 10) * 10;
+		const gridW = Math.ceil((eMax - eMin + 10000) / 80);
+		const gridH = Math.ceil((nMax - nMin + 10000) / 80);
+
+		const files: Record<string, ArrayBuffer> = {
+			// Tile 1 inteiro em NoData (0) simulando borda de órbita vazia
+			'https://data.inpe.br/bdc/tile1_B04.tif': buildUint16BandGeoTiff({
+				originE,
+				originN,
+				pixelSizeM: 80,
+				width: gridW,
+				height: gridH,
+				fillValue: 0,
+			}),
+			'https://data.inpe.br/bdc/tile1_B03.tif': buildUint16BandGeoTiff({
+				originE,
+				originN,
+				pixelSizeM: 80,
+				width: gridW,
+				height: gridH,
+				fillValue: 0,
+			}),
+			'https://data.inpe.br/bdc/tile1_B02.tif': buildUint16BandGeoTiff({
+				originE,
+				originN,
+				pixelSizeM: 80,
+				width: gridW,
+				height: gridH,
+				fillValue: 0,
+			}),
+			// Tile 2 válido com PB N0513 (+1000 BOA)
+			'https://data.inpe.br/bdc/tile2_B04.tif': buildUint16BandGeoTiff({
+				originE,
+				originN,
+				pixelSizeM: 80,
+				width: gridW,
+				height: gridH,
+				fillValue: 1300,
+			}),
+			'https://data.inpe.br/bdc/tile2_B03.tif': buildUint16BandGeoTiff({
+				originE,
+				originN,
+				pixelSizeM: 80,
+				width: gridW,
+				height: gridH,
+				fillValue: 1550,
+			}),
+			'https://data.inpe.br/bdc/tile2_B02.tif': buildUint16BandGeoTiff({
+				originE,
+				originN,
+				pixelSizeM: 80,
+				width: gridW,
+				height: gridH,
+				fillValue: 1220,
+			}),
+		};
+
+		const tile1: StacItemRaw = {
+			id: 'S2C_MSIL2A_20261122T141801_N0513_R010_T20LRL_20261122T173604',
+			properties: { datetime: '2026-11-22T14:18:01Z', 'proj:epsg': 32720 },
+			assets: {
+				B04: { href: 'https://data.inpe.br/bdc/tile1_B04.tif' },
+				B03: { href: 'https://data.inpe.br/bdc/tile1_B03.tif' },
+				B02: { href: 'https://data.inpe.br/bdc/tile1_B02.tif' },
+			},
+		};
+		const tile2: StacItemRaw = {
+			id: 'S2C_MSIL2A_20261122T141801_N0513_R010_T20LRM_20261122T173604',
+			properties: { datetime: '2026-11-22T14:18:01Z', 'proj:epsg': 32720 },
+			assets: {
+				B04: { href: 'https://data.inpe.br/bdc/tile2_B04.tif' },
+				B03: { href: 'https://data.inpe.br/bdc/tile2_B03.tif' },
+				B02: { href: 'https://data.inpe.br/bdc/tile2_B02.tif' },
+			},
+		};
+
+		const rendered = await renderAoiCenteredScenePreview({
+			aoiGeoJson: aoiVilhena,
+			utmSrid: 31980,
+			provider: 'inpe_bdc',
+			items: [tile1, tile2],
+			safeFetchOptions: {
+				lookupFn: async () => [{ address: '200.137.197.10', family: 4 }],
+				fetchFn: createRangeMockFetch(files),
+				maxAttempts: 1,
+			},
+		});
+
+		expect(rendered).not.toBeNull();
+		expect(rendered!.contentType).toBe('image/png');
+		const meta = await sharp(rendered!.buffer).metadata();
+		expect(meta.format).toBe('png');
+		expect(meta.width).toBe(SCENE_PREVIEW_WIDTH);
+		expect(meta.height).toBe(SCENE_PREVIEW_HEIGHT);
 	});
 });

@@ -16,6 +16,7 @@ import {
 } from '../waybackClient.js';
 import { renderIbgeInsetMapSvg } from './insetMapSvg.js';
 import { renderHtmlToCartographicPdf } from './pdfRenderer.js';
+import brandingService from '../../../service/brandingService.js';
 import { buildCartographicPlateHtml } from './plateTemplateHtml.js';
 import {
 	composeCloudHatchOverlayDataUri,
@@ -33,6 +34,9 @@ export interface RenderRunCartographicPlateResult {
 	pdfBuffer: Buffer;
 	pdfSha256: string;
 	pdfSizeBytes: number;
+	pngBuffer: Buffer;
+	pngSha256: string;
+	pngSizeBytes: number;
 	paperFormat: PaperFormat;
 	cartographicScale: number;
 	lockedFrame: LockedCartographicFrame;
@@ -280,6 +284,7 @@ export async function renderRunCartographicPlatePdf(params: {
 		ibgeInsetSvg,
 		issuer: params.issuer,
 		observations: params.observations,
+		brand: await brandingService.loadBrandInfo(),
 		visualBasemapSource,
 		datasetFingerprintSha256: params.datasetFingerprintSha256,
 		emittedAt: params.emittedAt ?? new Date(),
@@ -291,6 +296,9 @@ export async function renderRunCartographicPlatePdf(params: {
 		pdfBuffer: rendered.pdfBuffer,
 		pdfSha256: rendered.pdfSha256,
 		pdfSizeBytes: rendered.pdfSizeBytes,
+		pngBuffer: rendered.pngBuffer,
+		pngSha256: rendered.pngSha256,
+		pngSizeBytes: rendered.pngSizeBytes,
 		paperFormat: params.paperFormat,
 		cartographicScale: lockedFrame.scaleDenominator,
 		lockedFrame,

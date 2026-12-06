@@ -16,7 +16,9 @@ import { authRoutes } from './routes/authRoutes.js';
 import { caseRoutes } from './routes/caseRoutes.js';
 import { exportRoutes } from './routes/exportRoutes.js';
 import { runRoutes } from './routes/runRoutes.js';
+import { seriesRoutes } from './routes/seriesRoutes.js';
 import { sceneRoutes } from './routes/sceneRoutes.js';
+import { brandingRoutes } from './routes/brandingRoutes.js';
 import { systemRoutes } from './routes/systemRoutes.js';
 import { territoryRoutes } from './routes/territoryRoutes.js';
 import { userRoutes } from './routes/userRoutes.js';
@@ -44,7 +46,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 		openapi: {
 			openapi: '3.1.0',
 			info: {
-				title: 'SICAM API — Sistema de Carta-Imagem e Análise Multitemporal',
+				title: 'SICAM API - Sistema de Carta-Imagem e Análise Multitemporal',
 				description:
 					'Contrato oficial REST e Streaming SSE (Zero Trust / SIRGAS 2000 EPSG:4674) para emissão auditável de cartas-imagem ambientais.',
 				version: '1.0.0',
@@ -180,10 +182,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 			await v1.register(systemRoutes);
 			await v1.register(authRoutes);
 			await v1.register(userRoutes);
+			await v1.register(brandingRoutes);
 			await v1.register(territoryRoutes);
 			await v1.register(caseRoutes);
 			await v1.register(sceneRoutes);
 			await v1.register(runRoutes);
+			await v1.register(seriesRoutes);
 			await v1.register(exportRoutes);
 			await v1.register(auditRoutes);
 		},

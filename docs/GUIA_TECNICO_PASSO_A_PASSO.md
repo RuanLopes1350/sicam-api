@@ -1,10 +1,12 @@
-# Guia Técnico Operacional Passo a Passo — `sicam-api`
+# Guia Técnico Operacional Passo a Passo - `sicam-api`
 
-Este guia detalha, em ordem cronológica e com foco em engenharia e operação, **como o `sicam-api` funciona internamente** e **como executar o fluxo completo ponta a ponta** — desde o provisionamento da infraestrutura até a emissão de uma Carta-Imagem `FROZEN` e sua verificação criptográfica SHA-256.
+Este guia detalha, em ordem cronológica e com foco em engenharia e operação, **como o `sicam-api` funciona internamente** e **como executar o fluxo completo ponta a ponta** - desde o provisionamento da infraestrutura até a emissão de uma Carta-Imagem `FROZEN` e sua verificação criptográfica SHA-256.
 
 ---
 
-## Etapa 1 — Provisionar Credenciais e Variáveis de Ambiente
+> **Execução local do worker:** o motor cartográfico usa Chromium do Playwright. Rode `pnpm playwright:install` uma vez; o worker verifica o binário ao iniciar e encerra com mensagem clara se estiver ausente (a imagem Docker do worker já o inclui).
+
+## Etapa 1 - Provisionar Credenciais e Variáveis de Ambiente
 
 1. Crie o arquivo `.env` a partir de `.env.example`:
 
@@ -30,7 +32,7 @@ console.log("JWT_ED25519_PUBLIC_KEY_B64=" + Buffer.from(publicKey).toString("bas
 
 ---
 
-## Etapa 2 — Subir Infraestrutura Base e Verificar Healthchecks
+## Etapa 2 - Subir Infraestrutura Base e Verificar Healthchecks
 
 Suba PostgreSQL/PostGIS, Redis 7 e SeaweedFS S3:
 
@@ -49,7 +51,7 @@ O que acontece no boot dos containers:
 
 ---
 
-## Etapa 3 — Executar as Migrations SQL (*Least Privilege*)
+## Etapa 3 - Executar as Migrations SQL (*Least Privilege*)
 
 ```bash
 pnpm db:migrate
@@ -62,16 +64,19 @@ pnpm db:migrate
   - `0010_immutability_and_geo_triggers.sql`: triggers que garantem imutabilidade da AOI após criação, bloqueio de edição quando `status = 'frozen'` e natureza *append-only* da tabela `audit_logs`.
   - `0011_indexes.sql`: índices espaciais GiST e índices compostos de busca/auditoria.
   - `0012_least_privilege_grants.sql`: concede à role `app_runtime` apenas as permissões DML mínimas necessárias.
+  - `0013_run_data_quality.sql`: adiciona `analysis_runs.data_quality` (cobertura de dados raster por cena e tiles ignorados).
 - Se um arquivo já aplicado tiver seu SQL alterado manualmente, a execução falha propositalmente por divergência de checksum SHA-256.
 
 ---
 
-## Etapa 4 — Importar Malha Oficial do IBGE e Criar Operadores Iniciais
+## Etapa 4 - Importar Malha Oficial do IBGE e Criar Operadores Iniciais
 
 1. **Importar UF e municípios do IBGE (`pnpm ibge:import`):**
 
 ```bash
-pnpm ibge:import -- --uf=RO
+pnpm ibge:import -- --uf=RO        # uma UF
+pnpm ibge:import -- --uf=RO,MT,AC  # várias
+pnpm ibge:import -- --uf=ALL       # as 27 UFs (5.570 municípios, ~30 s)
 ```
 
 O script `src/scripts/ibgeImport.cli.ts` consulta a API oficial de Malhas do IBGE v3, persiste geometrias em `EPSG:4674` na tabela territorial e calcula centróides/bounding boxes utilizados na validação de cobertura estadual (`ENFORCE_IMPORTED_UF_COVERAGE=true`) e na interseção automática de municípios ao criar casos.
@@ -83,21 +88,21 @@ pnpm db:seed
 ```
 
 Cria de forma idempotente três usuários com hash **Argon2id** (configuráveis via `SEED_ADMIN_PASSWORD`, `SEED_ANALYST_PASSWORD` e `SEED_AUDITOR_PASSWORD`, ou usando os padrões de desenvolvimento definidos em `src/seeds/index.ts`):
-- `admin@sicam.gov.br` (`ADM-0001`, papel `admin`) — padrão `Sicam@Admin2026!`
-- `analista@sicam.gov.br` (`ANA-0001`, papel `analyst`) — padrão `Sicam@Analista2026!`
-- `auditor@sicam.gov.br` (`AUD-0001`, papel `auditor`) — padrão `Sicam@Auditor2026!`
+- `admin@sicam.gov.br` (`ADM-0001`, papel `admin`) - padrão `Sicam@Admin2026!`
+- `analista@sicam.gov.br` (`ANA-0001`, papel `analyst`) - padrão `Sicam@Analista2026!`
+- `auditor@sicam.gov.br` (`AUD-0001`, papel `auditor`) - padrão `Sicam@Auditor2026!`
 
 ---
 
-## Etapa 5 — Iniciar API HTTP e Worker Dedicado
+## Etapa 5 - Iniciar API HTTP e Worker Dedicado
 
 Em dois terminais separados (ou via `docker compose --profile full up -d --build`):
 
 ```bash
-# Terminal 1 — Servidor HTTP Fastify (:3333)
+# Terminal 1 - Servidor HTTP Fastify (:3333)
 pnpm dev
 
-# Terminal 2 — Workers BullMQ (geo-analysis [concorrência 2] + cartography-export [concorrência 1])
+# Terminal 2 - Workers BullMQ (geo-analysis [concorrência 2] + cartography-export [concorrência 1])
 pnpm worker:dev
 ```
 
@@ -110,7 +115,7 @@ curl -s http://localhost:3333/api/v1/health/ready
 
 ---
 
-## Etapa 6 — Fluxo Completo via API (Autenticação -> Análise -> Exportação `FROZEN`)
+## Etapa 6 - Fluxo Completo via API (Autenticação -> Análise -> Exportação `FROZEN`)
 
 ### 6.1 Autenticação EdDSA + Refresh Token `HttpOnly`
 
@@ -189,7 +194,7 @@ curl -s -X POST http://localhost:3333/api/v1/cases \
 Internamente, o PostgreSQL/PostGIS:
 1. Valida topologia (sem auto-interseção, polígono fechado, `<= MAX_AOI_VERTICES`);
 2. Determina o `utmSrid` ideal a partir do centroide;
-3. Calcula `aoiAreaHa` e `aoiPerimeterM` geodésicos e verifica `MIN_AOI_AREA_HA <= aoiAreaHa <= MAX_AOI_AREA_HA`;
+3. Calcula `aoiAreaHa` e `aoiPerimeterM` geodésicos e verifica `MIN_AOI_AREA_HA <= aoiAreaHa <= MAX_AOI_AREA_HA` (padrão 0,5 a 40.000 ha). Em seguida valida que a grade canônica de 10 m com margem cabe em `GEO_MAX_PIXELS_GUARD` (`ERR_GRID_PIXEL_LIMIT_EXCEEDED`);
 4. Calcula interseção percentual com municípios do IBGE (`intersectedMunicipalities`) e gera `protocolCode` único.
 
 ### 6.5 Busca STAC Anti-SSRF & % Nuvem Real na AOI
@@ -245,10 +250,10 @@ curl -N http://localhost:3333/api/v1/runs/$RUN_ID/events \
 ```
 
 Eventos emitidos pelo canal Redis Pub/Sub + heartbeat de 15 s:
-- `event: snapshot` — estado atual imediato ao conectar;
-- `event: progress` — avanços do worker (`fetching_bands` 25%, `processing_ndvi` 60%, `vectorizing` 85%);
-- `event: run.ready_for_review` — análise concluída com resumo geodésico;
-- `event: run.failed` — falha terminal com `errorCode` e mensagem sanitizada.
+- `event: snapshot` - estado atual imediato ao conectar;
+- `event: progress` - avanços do worker (`fetching_bands` 25%, `processing_ndvi` 60%, `vectorizing` 85%);
+- `event: run.ready_for_review` - análise concluída com resumo geodésico;
+- `event: run.failed` - falha terminal com `errorCode` e mensagem sanitizada.
 
 ### 6.7 Inspeção de Rasters, Polígonos e Curadoria Humana Auditável
 
@@ -294,7 +299,7 @@ curl -s -X POST "http://localhost:3333/api/v1/runs/$RUN_ID/export" \
 
 ### 6.9 Verificação Forense SHA-256 e Trilha de Auditoria
 
-- **Modo 1 — Verificação por Hash JSON (64 hex):**
+- **Modo 1 - Verificação por Hash JSON (64 hex):**
 
 ```bash
 curl -s -X POST http://localhost:3333/api/v1/integrity/verify \
@@ -303,7 +308,7 @@ curl -s -X POST http://localhost:3333/api/v1/integrity/verify \
   -d '{"sha256":"<64_CARACTERES_HEX_DO_PDF_OU_ZIP>"}'
 ```
 
-- **Modo 2 — Upload em Streaming (`multipart/form-data` até 100 MB):**
+- **Modo 2 - Upload em Streaming (`multipart/form-data` até 100 MB):**
 
 ```bash
 curl -s -X POST http://localhost:3333/api/v1/integrity/verify \
@@ -320,7 +325,7 @@ curl -s "http://localhost:3333/api/v1/audit-logs?limit=50" \
 
 ---
 
-## Etapa 7 — Manutenção do Contrato OpenAPI com o Frontend
+## Etapa 7 - Manutenção do Contrato OpenAPI com o Frontend
 
 Sempre que houver atualização nas rotas ou schemas Zod:
 

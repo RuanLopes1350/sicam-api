@@ -39,7 +39,7 @@ class SceneController {
 		return reply
 			.code(200)
 			.header('Content-Type', contentType)
-			.header('Cache-Control', 'private, max-age=1800')
+			.header('Cache-Control', 'private, max-age=900')
 			.send(buffer);
 	}
 }

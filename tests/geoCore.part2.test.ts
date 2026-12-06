@@ -155,7 +155,7 @@ function fillRect(
 	}
 }
 
-describe('Task API-07 — Motor Científico geo-core Parte 2', () => {
+describe('Task API-07 - Motor Científico geo-core Parte 2', () => {
 	describe('1. Abertura Morfológica 3x3 em Cruz (+)', () => {
 		it('deve remover filetes de 1 px e ruído isolado, preservar bloco compacto e impedir invasão de nuvem/margem', () => {
 			const w = 12;

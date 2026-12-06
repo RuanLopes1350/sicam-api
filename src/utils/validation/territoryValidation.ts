@@ -5,6 +5,7 @@ export const StateItemSchema = z
 		ufCode: z.string().length(2),
 		ibgeStateId: z.number().int(),
 		name: z.string(),
+		bbox: z.tuple([z.number(), z.number(), z.number(), z.number()]),
 		datasetVersion: z.string(),
 		importedAt: z.string().datetime(),
 	})
@@ -51,3 +52,27 @@ export const MunicipalitiesResponseSchema = z
 	.strict();
 
 export type MunicipalitiesQuery = z.infer<typeof MunicipalitiesQuerySchema>;
+
+export const MunicipalityIdParamsSchema = z.object({ ibgeCode: z.string().regex(/^\d{7}$/) }).strict();
+
+// Divisão territorial real do município (malha IBGE simplificada) como Feature GeoJSON
+export const MunicipalityGeometrySchema = z
+	.object({
+		type: z.literal('Feature'),
+		properties: z.object({ ibgeCode: z.string(), name: z.string(), ufCode: z.string() }).strict(),
+		geometry: z.object({ type: z.string(), coordinates: z.any() }),
+	})
+	.strict();
+
+export const StateUfParamsSchema = z
+	.object({ uf: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/) })
+	.strict();
+
+// Contorno de uma UF ou da fronteira nacional (Feature GeoJSON, malha IBGE simplificada)
+export const TerritoryOutlineSchema = z
+	.object({
+		type: z.literal('Feature'),
+		properties: z.object({ kind: z.enum(['state', 'country']), name: z.string() }).strict(),
+		geometry: z.object({ type: z.string(), coordinates: z.any() }),
+	})
+	.strict();

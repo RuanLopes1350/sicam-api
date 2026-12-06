@@ -115,7 +115,7 @@ function parseMediaBoxDimensionsPt(pdfBuffer: Buffer): [number, number] | null {
 	return [Number(match[1]), Number(match[2])];
 }
 
-describe('Task API-09 — Motor Cartográfico A4/A3 (300 DPI) no Playwright Offline (Integração)', () => {
+describe('Task API-09 - Motor Cartográfico A4/A3 (300 DPI) no Playwright Offline (Integração)', () => {
 	let app: FastifyInstance;
 	let runId: string;
 
@@ -381,7 +381,7 @@ describe('Task API-09 — Motor Cartográfico A4/A3 (300 DPI) no Playwright Offl
 			url: '/api/v1/cases',
 			headers: { authorization: `Bearer ${analystToken}` },
 			payload: {
-				title: 'Carta-Imagem Teste API-09 — Vilhena/RO',
+				title: 'Carta-Imagem Teste API-09 - Vilhena/RO',
 				externalRef: `PROC-CRT-${tag}`,
 				description: 'Caso de validação cartográfica A4/A3 em 300 DPI.',
 				aoiGeoJson,

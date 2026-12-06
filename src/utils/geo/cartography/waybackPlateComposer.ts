@@ -38,19 +38,28 @@ function sampleBilinearChannel(
 }
 
 /**
- * Monta recorte 300 DPI reprojetado de Web Mercator (tiles Esri Wayback ~0,3m–1m)
+ * Monta recorte 300 DPI reprojetado de Web Mercator (tiles Esri Wayback ~0,3m-1m)
  * diretamente para a janela exata em UTM SIRGAS 2000 com interpolação bilinear de malha 17x17,
  * garantindo encaixe milimétrico com a grade UTM e os polígonos PostGIS no PDF offline.
  */
-export async function composeWaybackUtmFramePngDataUri(params: {
+export async function composeWaybackUtmFramePngDataUri(
+	params: Parameters<typeof composeWaybackUtmFramePng>[0],
+): Promise<string> {
+	const png = await composeWaybackUtmFramePng(params);
+	return `data:image/png;base64,${png.buffer.toString('base64')}`;
+}
+
+export async function composeWaybackUtmFramePng(params: {
 	releaseNum: number;
+	/** Orçamento de tiles do mosaico (padrão 36 para pranchas A4; imagens avulsas usam mais) */
+	maxTiles?: number;
 	maxZoom: number;
 	utmSrid: number;
 	mapBboxUtm: [number, number, number, number];
 	targetWidthPx: number;
 	targetHeightPx: number;
 	safeFetchOptions?: SafeFetchOptions;
-}): Promise<string> {
+}): Promise<{ buffer: Buffer; zoom: number }> {
 	const { releaseNum, maxZoom, utmSrid, mapBboxUtm, targetWidthPx, targetHeightPx, safeFetchOptions } =
 		params;
 	const [e0, n0, e1, n1] = mapBboxUtm;
@@ -80,7 +89,7 @@ export async function composeWaybackUtmFramePngDataUri(params: {
 		if (lat > maxLat) maxLat = lat;
 	}
 
-	const clampedMaxZoom = Math.max(10, Math.min(18, Math.trunc(maxZoom)));
+	const clampedMaxZoom = Math.max(10, Math.min(20, Math.trunc(maxZoom)));
 	let chosenZ = 10;
 	let txMin = 0;
 	let txMax = 0;
@@ -97,7 +106,7 @@ export async function composeWaybackUtmFramePngDataUri(params: {
 		txMax = se.tx;
 		tyMin = nw.ty;
 		tyMax = se.ty;
-		if (cols * rows <= 36) {
+		if (cols * rows <= (params.maxTiles ?? 36)) {
 			break;
 		}
 	}
@@ -231,5 +240,5 @@ export async function composeWaybackUtmFramePngDataUri(params: {
 		.png({ compressionLevel: 6 })
 		.toBuffer();
 
-	return `data:image/png;base64,${pngBuf.toString('base64')}`;
+	return { buffer: pngBuf, zoom: chosenZ };
 }

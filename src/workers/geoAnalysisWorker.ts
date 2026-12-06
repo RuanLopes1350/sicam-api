@@ -13,6 +13,7 @@ import runRepository, {
 import { storageRepository } from '../repository/storageRepository.js';
 import { runGeoCoreAnalysisPipeline } from '../utils/geo/core/geoCorePipeline.js';
 import type { SafeFetchOptions } from '../utils/helpers/antiSsrfHttp.js';
+import seriesService from '../service/seriesService.js';
 import { DomainError } from '../utils/helpers/domainError.js';
 
 const RASTER_TYPES: readonly RasterType[] = [
@@ -136,6 +137,8 @@ export async function processGeoAnalysisJob(
 					aoiAreaHa: ctx.aoiAreaHa,
 					aoiTotalPixels: pipelineResult.postClassification.filteredMetrics.aoiTotalPixels,
 					cloudMaskedPixels: pipelineResult.postClassification.filteredMetrics.cloudMaskedPixels,
+					noDataPixels: pipelineResult.postClassification.filteredMetrics.noDataPixels,
+					dataQuality: pipelineResult.dataQuality,
 					rasters: uploadedRasters,
 					features: pipelineResult.postClassification.features,
 				},
@@ -152,6 +155,8 @@ export async function processGeoAnalysisJob(
 					metadata: {
 						caseId: ctx.caseId,
 						engineVersion: pipelineResult.engineVersion,
+						dataDegraded: pipelineResult.dataQuality.degraded,
+						dataWarnings: pipelineResult.dataQuality.warnings,
 						...completed,
 					},
 				},
@@ -160,6 +165,8 @@ export async function processGeoAnalysisJob(
 
 			return completed;
 		});
+
+		await seriesService.refreshStatusForRun(runId).catch((e) => logger.warn({ err: e, runId }, 'Falha ao atualizar status da série.'));
 
 		await runEventsRepository.publishEvent(runId, 'run.ready_for_review', {
 			runId,
@@ -170,6 +177,10 @@ export async function processGeoAnalysisJob(
 				regrowthHa: summary.regrowthHa,
 				cloudMaskedHa: summary.cloudMaskedHa,
 				featureCount: summary.featureCount,
+			},
+			dataQuality: {
+				degraded: pipelineResult.dataQuality.degraded,
+				warnings: pipelineResult.dataQuality.warnings,
 			},
 		});
 	} catch (err) {
@@ -217,6 +228,7 @@ export async function processGeoAnalysisJob(
 				);
 			});
 
+			await seriesService.refreshStatusForRun(runId).catch((e) => logger.warn({ err: e, runId }, 'Falha ao atualizar status da série.'));
 			await runEventsRepository.publishEvent(runId, 'run.failed', {
 				runId,
 				status: 'failed',
@@ -244,6 +256,8 @@ export function startGeoAnalysisWorker(
 				maxRetriesPerRequest: null,
 			},
 			concurrency: opts.concurrency ?? 2,
+			// Leitura de COG + vetorização pode passar de 30 s (padrão do BullMQ); a renovação automática do lock cobre o restante
+			lockDuration: 300_000,
 		},
 	);
 

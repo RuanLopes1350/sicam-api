@@ -31,7 +31,7 @@ export function ensureProjDefinitions(): void {
 		);
 	}
 
-	// WGS 84 UTM Norte (EPSG:32601..32660) e Sul (EPSG:32701..32760) — cenas Sentinel-2 AWS
+	// WGS 84 UTM Norte (EPSG:32601..32660) e Sul (EPSG:32701..32760) - cenas Sentinel-2 AWS
 	for (let zone = 1; zone <= 60; zone++) {
 		const pad = String(zone).padStart(2, '0');
 		proj4.defs(`EPSG:326${pad}`, `+proj=utm +zone=${zone} +datum=WGS84 +units=m +no_defs`);

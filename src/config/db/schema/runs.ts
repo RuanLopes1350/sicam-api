@@ -14,6 +14,26 @@ import { analysisCases } from './cases.js';
 import { runStatusEnum, stacProviderEnum } from './enums.js';
 import { users } from './users.js';
 
+export interface RunSceneDataQuality {
+	coveragePct: number;
+	tiles: Array<{
+		itemId: string;
+		status: 'used' | 'outside_window' | 'optical_unreadable' | 'read_error';
+		detail?: string;
+	}>;
+}
+
+export interface RunDataQuality {
+	t0: RunSceneDataQuality;
+	t1: RunSceneDataQuality;
+	degraded: boolean;
+	warnings: string[];
+	// Fração da AOI sem dado em T0 ou T1 (preenchido após a classificação; ausente em runs antigos)
+	noDataPct?: number;
+	noDataPixels?: number;
+	aoiTotalPixels?: number;
+}
+
 export const analysisRuns = pgTable(
 	'analysis_runs',
 	{
@@ -40,6 +60,11 @@ export const analysisRuns = pgTable(
 		isCustomParams: boolean('is_custom_params').notNull().default(false),
 		algorithmParams: jsonb('algorithm_params').$type<AlgorithmParams>().notNull(),
 		engineVersion: text('engine_version').notNull(),
+		dataQuality: jsonb('data_quality').$type<RunDataQuality>(),
+		// Preenchidos quando o run é uma comparação gerada por uma série multitemporal
+		seriesId: uuid('series_id'),
+		seriesFromEpochId: uuid('series_from_epoch_id'),
+		seriesToEpochId: uuid('series_to_epoch_id'),
 		validAnalyzedHa: numeric('valid_analyzed_ha', { precision: 14, scale: 4 }),
 		cloudMaskedHa: numeric('cloud_masked_ha', { precision: 14, scale: 4 }),
 		deforestationHa: numeric('deforestation_ha', { precision: 14, scale: 4 }),

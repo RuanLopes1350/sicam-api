@@ -2,20 +2,28 @@ import { closeDb } from './config/dbConfig.js';
 import { logger } from './config/loggerConfig.js';
 import { closeRedis } from './config/redisConfig.js';
 import { closeS3, ensurePrivateBucket } from './config/s3Config.js';
-import { closeCartographyBrowser } from './utils/geo/cartography/pdfRenderer.js';
+import {
+	assertCartographyBrowserInstalled,
+	closeCartographyBrowser,
+} from './utils/geo/cartography/pdfRenderer.js';
 import { startCartographyExportWorker } from './workers/cartographyExportWorker.js';
 import { startGeoAnalysisWorker } from './workers/geoAnalysisWorker.js';
+import { startSeriesExportWorker } from './workers/seriesExportWorker.js';
+import { startSeriesPlanningWorker } from './workers/seriesPlanningWorker.js';
 
 async function startWorkers(): Promise<void> {
 	await ensurePrivateBucket();
+	await assertCartographyBrowserInstalled();
 
 	const geoWorker = startGeoAnalysisWorker({ concurrency: 2 });
 	const exportWorker = startCartographyExportWorker({ concurrency: 1 });
+	const seriesWorker = startSeriesPlanningWorker({ concurrency: 1 });
+	const seriesExportWorker = startSeriesExportWorker({ concurrency: 1 });
 
 	const shutdown = async (signal: string) => {
 		logger.info({ signal }, 'Iniciando desligamento gracioso do sicam-worker...');
 		try {
-			await Promise.all([geoWorker.close(), exportWorker.close()]);
+			await Promise.all([geoWorker.close(), exportWorker.close(), seriesWorker.close(), seriesExportWorker.close()]);
 			await Promise.all([closeCartographyBrowser(), closeDb(), closeRedis()]);
 			closeS3();
 			logger.info('Worker encerrado com sucesso.');
@@ -30,7 +38,7 @@ async function startWorkers(): Promise<void> {
 	process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
 	logger.info(
-		'Worker dedicado sicam-api (filas geo-analysis e cartography-export) ativo e aguardando jobs.',
+		'Worker dedicado sicam-api (filas geo-analysis, series-planning e cartography-export) ativo e aguardando jobs.',
 	);
 }
 

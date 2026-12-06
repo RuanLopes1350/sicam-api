@@ -224,7 +224,7 @@ export async function computeAoiSclMetrics(params: {
 	// Estado por pixel na AOI: 0 = NoData, 1 = Cloud/Obstructed, 2 = Clean Valid
 	const mergedState = new Uint8Array(width * height);
 
-	// 4 cantos + 4 pontos médios das arestas (Spec Seção 2.3 — curvatura em Albers)
+	// 4 cantos + 4 pontos médios das arestas (Spec Seção 2.3 - curvatura em Albers)
 	const eMid = (e0 + e1) / 2;
 	const nMid = (n0 + n1) / 2;
 	const boundaryPointsUtm: ReadonlyArray<[number, number]> = [
@@ -240,7 +240,7 @@ export async function computeAoiSclMetrics(params: {
 
 	for (const tile of params.sclTiles) {
 		const client = new AntiSsrfGeoTiffClient(tile.href, params.safeFetchOptions);
-		const tiff = await fromCustomClient(client, { maxRanges: 0, allowFullFile: true });
+		const tiff = await fromCustomClient(client, { maxRanges: 0, allowFullFile: false });
 		const image = await tiff.getImage(0);
 
 		const imgWidth = image.getWidth();

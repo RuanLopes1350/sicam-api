@@ -36,7 +36,7 @@ function makeUtmBoxAoiGeoJson(
 	};
 }
 
-describe('Task API-07 — Validação PostGIS (ST_IsValid/Buracos/Area) e Storage S3 Privado (Integração)', () => {
+describe('Task API-07 - Validação PostGIS (ST_IsValid/Buracos/Area) e Storage S3 Privado (Integração)', () => {
 	beforeAll(async () => {
 		await runMigrations();
 		await ensurePrivateBucket();

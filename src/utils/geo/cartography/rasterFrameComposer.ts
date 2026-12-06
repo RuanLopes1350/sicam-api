@@ -127,7 +127,7 @@ async function clipResizedPatchIfNeeded(resizedBuf: Buffer, plan: ResamplePlan):
 		.toBuffer();
 }
 
-// Spec Parte II — Seção 2.2: Recorta/reamostra o raster RGB exato para MapBBox_UTM a 300 DPI (lanczos3)
+// Spec Parte II - Seção 2.2: Recorta/reamostra o raster RGB exato para MapBBox_UTM a 300 DPI (lanczos3)
 export async function composePrintFramePngDataUri(params: {
 	sourcePngBuffer: Buffer;
 	gridBboxUtm: [number, number, number, number];

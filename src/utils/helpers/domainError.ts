@@ -1,4 +1,4 @@
-// Catálogo fechado de códigos de erro de domínio (Contrato OpenAPI 3.1 — Seção 1.2)
+// Catálogo fechado de códigos de erro de domínio (Contrato OpenAPI 3.1 - Seção 1.2)
 export const ERROR_CATALOG = {
 	ERR_VALIDATION_FAILED: {
 		status: 400,
@@ -13,7 +13,7 @@ export const ERROR_CATALOG = {
 	ERR_TOKEN_REUSE_DETECTED: {
 		status: 401,
 		slug: 'token-reuse-detected',
-		title: 'Reutilização de token detectada — sessão revogada',
+		title: 'Reutilização de token detectada - sessão revogada',
 	},
 	ERR_FORBIDDEN_ROLE: {
 		status: 403,
@@ -94,6 +94,16 @@ export const ERROR_CATALOG = {
 		status: 502,
 		slug: 'upstream-stac-unavailable',
 		title: 'Provedores satelitais STAC temporariamente indisponíveis',
+	},
+	ERR_SCENE_DATA_INCOMPLETE: {
+		status: 502,
+		slug: 'scene-data-incomplete',
+		title: 'Dados raster da cena insuficientes dentro da AOI',
+	},
+	ERR_SERIES_INSUFFICIENT_EPOCHS: {
+		status: 422,
+		slug: 'series-insufficient-epochs',
+		title: 'Série sem cenas utilizáveis suficientes para comparação',
 	},
 	ERR_SERVICE_UNAVAILABLE: {
 		status: 503,

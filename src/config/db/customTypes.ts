@@ -1,6 +1,6 @@
 import { customType } from 'drizzle-orm/pg-core';
 
-// Colunas PostGIS em SIRGAS 2000 (EPSG:4674) — ADR-04
+// Colunas PostGIS em SIRGAS 2000 (EPSG:4674) - ADR-04
 export const geometryPolygon4674 = customType<{ data: string; driverData: string }>({
 	dataType() {
 		return 'geometry(Polygon, 4674)';

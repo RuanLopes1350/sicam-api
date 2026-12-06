@@ -1,3 +1,4 @@
+import { type BrandInfo, brandHeaderHtml } from './brand.js';
 import QRCode from 'qrcode';
 import type { PaperFormat, StacProvider } from '../../../config/db/schema/enums.js';
 import type { CartographyRunBundle } from '../../../repository/cartographyRepository.js';
@@ -68,6 +69,7 @@ export interface BuildCartographicPlateHtmlInput {
 		registrationCode: string;
 	};
 	observations?: string | null;
+	brand?: BrandInfo | null;
 	visualBasemapSource?: {
 		t0Label: string;
 		t1Label: string;
@@ -77,7 +79,7 @@ export interface BuildCartographicPlateHtmlInput {
 	emittedAt: Date;
 }
 
-// Spec Parte II — Seções 1, 6 e 7: Template HTML/CSS milimétrico 100% offline para Playwright 300 DPI
+// Spec Parte II - Seções 1, 6 e 7: Template HTML/CSS milimétrico 100% offline para Playwright 300 DPI
 export async function buildCartographicPlateHtml(
 	input: BuildCartographicPlateHtmlInput,
 ): Promise<string> {
@@ -116,7 +118,7 @@ export async function buildCartographicPlateHtml(
 			? bundle.intersectedMunicipalities.map((m) => `${m.name}/${m.ufCode}`).join(', ')
 			: bundle.primaryMunicipalityName && bundle.stateUf
 				? `${bundle.primaryMunicipalityName}/${bundle.stateUf}`
-				: 'Cobertura em validação territorial';
+				: 'Território SIRGAS 2000 (sem malha IBGE local)';
 
 	const centerDmsLat = formatDmsCoordinate(bundle.aoiCenterLonLat[1], 'lat');
 	const centerDmsLon = formatDmsCoordinate(bundle.aoiCenterLonLat[0], 'lon');
@@ -127,7 +129,7 @@ export async function buildCartographicPlateHtml(
 
 	const sanitizedTitle = escapeHtmlStrict(bundle.title);
 	const sanitizedProtocol = escapeHtmlStrict(bundle.protocolCode);
-	const sanitizedExtRef = bundle.externalRef ? escapeHtmlStrict(bundle.externalRef) : '—';
+	const sanitizedExtRef = bundle.externalRef ? escapeHtmlStrict(bundle.externalRef) : '-';
 	const sanitizedMun = escapeHtmlStrict(municipalitiesLabel);
 	const sanitizedObs = observations ? escapeHtmlStrict(observations.trim()) : '';
 	const sanitizedIssuer = escapeHtmlStrict(`${issuer.fullName} (${issuer.registrationCode})`);
@@ -467,8 +469,9 @@ export async function buildCartographicPlateHtml(
     <div class="frame">
       <!-- FAIXA SUPERIOR -->
       <header class="header-band">
-        <div class="header-left">
-          <div class="header-kicker">SICAM — Sistema de Carta-Imagem e Análise Multitemporal (SIRGAS 2000)</div>
+        ${brandHeaderHtml(input.brand, 7.2)}
+        <div class="header-left" style="flex:1">
+          <div class="header-kicker">SICAM - Sistema de Carta-Imagem e Análise Multitemporal (SIRGAS 2000)</div>
           <div class="header-title">CARTA-IMAGEM COMPARATIVA: ${sanitizedTitle}</div>
         </div>
         <div class="header-right">
@@ -481,14 +484,14 @@ export async function buildCartographicPlateHtml(
       <section class="panels-band">
         <div class="panel-wrapper">
           <div class="panel-banner">
-            <span class="tag-t0">T0 — CENÁRIO ANTERIOR: ${formatDatePtBr(bundle.t0AcquiredAt)}</span>
+            <span class="tag-t0">T0 - CENÁRIO ANTERIOR: ${formatDatePtBr(bundle.t0AcquiredAt)}</span>
             <span>${escapeHtmlStrict(visualBasemapSource?.t0Label ?? PROVIDER_LABELS[bundle.t0Provider])}</span>
           </div>
           ${t0PanelSvg}
         </div>
         <div class="panel-wrapper">
           <div class="panel-banner">
-            <span class="tag-t1">T1 — CENÁRIO ALVO: ${formatDatePtBr(bundle.t1AcquiredAt)}</span>
+            <span class="tag-t1">T1 - CENÁRIO ALVO: ${formatDatePtBr(bundle.t1AcquiredAt)}</span>
             <span>${escapeHtmlStrict(visualBasemapSource?.t1Label ?? PROVIDER_LABELS[bundle.t1Provider])}</span>
           </div>
           ${t1PanelSvg}

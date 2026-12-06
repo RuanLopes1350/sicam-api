@@ -1,0 +1,213 @@
+import { withTransaction } from '../config/dbConfig.js';
+import { logger } from '../config/loggerConfig.js';
+import auditRepository from '../repository/auditRepository.js';
+import exportRepository from '../repository/exportRepository.js';
+import runEventsRepository from '../repository/runEventsRepository.js';
+import seriesExportRepository from '../repository/seriesExportRepository.js';
+import seriesRepository from '../repository/seriesRepository.js';
+import { storageRepository } from '../repository/storageRepository.js';
+import { DomainError } from '../utils/helpers/domainError.js';
+import type { AuthenticatedUser, RequestClientContext } from '../utils/helpers/requestGuard.js';
+import {
+	RequestSeriesExportBodySchema,
+	SeriesExportDownloadQuerySchema,
+	SeriesExportIdParamsSchema,
+} from '../utils/validation/seriesExportValidation.js';
+import { SeriesIdParamsSchema } from '../utils/validation/seriesValidation.js';
+import { buildSeriesPackage } from './seriesPackageBuilder.js';
+
+type ExportRow = NonNullable<Awaited<ReturnType<typeof seriesExportRepository.findById>>>;
+
+const toItem = (r: ExportRow) => ({
+	id: r.id,
+	seriesId: r.seriesId,
+	status: r.status,
+	upscale: r.upscale,
+	focus: r.focus,
+	fileCount: r.fileCount,
+	pdfSizeBytes: r.pdfSizeBytes,
+	pdfSha256: r.pdfSha256,
+	zipSizeBytes: r.zipSizeBytes,
+	zipSha256: r.zipSha256,
+	errorCode: r.errorCode,
+	errorDetail: r.errorDetail,
+	queuedAt: r.queuedAt.toISOString(),
+	finishedAt: r.finishedAt ? r.finishedAt.toISOString() : null,
+});
+
+export class SeriesExportService {
+	async requestExport(rawParams: unknown, rawBody: unknown, actor: AuthenticatedUser, ctx: RequestClientContext) {
+		const { seriesId } = SeriesIdParamsSchema.parse(rawParams);
+		const body = RequestSeriesExportBodySchema.parse(rawBody ?? {});
+
+		const detail = await seriesRepository.findDetailById(seriesId);
+		if (!detail) throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Série multitemporal não encontrada.');
+		// Exportação só de série COMPLETA: um pacote parcial (ex.: 2018 a 2021 de uma série 2018 a 2025) nunca pode ser gerado
+		const total = detail.runs.length;
+		const done = detail.runs.filter((r) => ['ready_for_review', 'exporting', 'frozen'].includes(r.status)).length;
+		if (detail.series.status === 'planning' || detail.series.status === 'running' || done < total) {
+			throw new DomainError(
+				'ERR_RUN_NOT_REVIEWABLE',
+				`A série ainda não terminou: ${done} de ${total} comparações concluídas. Aguarde a conclusão para exportar o pacote completo.`,
+			);
+		}
+		const ready = detail.runs.some((r) => ['ready_for_review', 'exporting', 'frozen'].includes(r.status));
+		if (!ready) {
+			throw new DomainError('ERR_RUN_NOT_REVIEWABLE', 'A série ainda não tem comparações concluídas para exportar.');
+		}
+		if (await seriesExportRepository.hasActiveForSeries(seriesId)) {
+			throw new DomainError('ERR_CONCURRENT_JOBS_LIMIT', 'Já existe uma exportação em andamento para esta série.');
+		}
+
+		const created = await seriesExportRepository.create({
+			seriesId,
+			upscale: body.upscale,
+			focus: body.focus,
+			requestedBy: actor.id,
+		});
+		try {
+			await runEventsRepository.enqueueSeriesExportJob({
+				exportId: created.id,
+				seriesId,
+				correlationId: ctx.correlationId,
+			});
+		} catch (err) {
+			await seriesExportRepository.markFailed(created.id, 'ERR_INTERNAL_SERVER_ERROR', 'Falha ao enfileirar a exportação.');
+			throw err;
+		}
+		return {
+			exportId: created.id,
+			seriesId,
+			status: created.status,
+			statusUrl: `/api/v1/series/${seriesId}/exports`,
+		};
+	}
+
+	async listExports(rawParams: unknown) {
+		const { seriesId } = SeriesIdParamsSchema.parse(rawParams);
+		const rows = await seriesExportRepository.listBySeries(seriesId);
+		return { items: rows.map(toItem) };
+	}
+
+	// Executado pelo worker `series-export`
+	async processExportJob(exportId: string, correlationId: string): Promise<void> {
+		const exp = await seriesExportRepository.findById(exportId);
+		if (!exp) {
+			logger.warn({ exportId }, 'Job series-export ignorado: exportação inexistente.');
+			return;
+		}
+		if (exp.status === 'ready') return;
+		await seriesExportRepository.markProcessing(exportId);
+
+		const issuer = await exportRepository.findIssuerById(exp.requestedBy);
+		if (!issuer) throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Operador solicitante não encontrado.');
+
+		const pkg = await buildSeriesPackage(exp.seriesId, {
+			issuer: { fullName: issuer.fullName, registrationCode: issuer.registrationCode },
+			upscale: exp.upscale,
+			focus: exp.focus,
+		});
+
+		const base = `cases/${pkg.caseId}/series/${exp.seriesId}/exports/${exportId}`;
+		const pdfKey = `${base}/SERIE_${pkg.protocolCode}_s${pkg.seriesNumber}.pdf`;
+		const zipKey = `${base}/PACOTE_SERIE_${pkg.protocolCode}_s${pkg.seriesNumber}.zip`;
+		const [storedPdf, storedZip] = await Promise.all([
+			storageRepository.putPrivateObject({
+				key: pdfKey,
+				body: pkg.pdfBuffer,
+				contentType: 'application/pdf',
+				sha256Hex: pkg.pdfSha256,
+				metadata: { caseId: pkg.caseId, seriesId: exp.seriesId, artifact: 'pdf', exportId },
+			}),
+			storageRepository.putPrivateObject({
+				key: zipKey,
+				body: pkg.zipBuffer,
+				contentType: 'application/zip',
+				sha256Hex: pkg.zipSha256,
+				metadata: { caseId: pkg.caseId, seriesId: exp.seriesId, artifact: 'zip', exportId },
+			}),
+		]);
+
+		await withTransaction(async (tx) => {
+			await seriesExportRepository.markReady(
+				exportId,
+				{
+					storageBucket: storedZip.bucket,
+					pdfStorageKey: storedPdf.key,
+					pdfSizeBytes: pkg.pdfBuffer.byteLength,
+					pdfSha256: pkg.pdfSha256,
+					zipStorageKey: storedZip.key,
+					zipSizeBytes: pkg.zipBuffer.byteLength,
+					zipSha256: pkg.zipSha256,
+					fileCount: pkg.fileCount,
+					manifest: pkg.manifest,
+				},
+				tx,
+			);
+			await auditRepository.insert(
+				{
+					actorUserId: exp.requestedBy,
+					action: 'series_export_generated',
+					entityType: 'analysis_series',
+					entityId: exp.seriesId,
+					correlationId,
+					metadata: {
+						exportId,
+						caseId: pkg.caseId,
+						protocolCode: pkg.protocolCode,
+						seriesNumber: pkg.seriesNumber,
+						upscale: exp.upscale,
+						focus: exp.focus,
+						pdfSha256: pkg.pdfSha256,
+						zipSha256: pkg.zipSha256,
+						fileCount: pkg.fileCount,
+					},
+				},
+				tx,
+			);
+		});
+	}
+
+	async onExportFailed(exportId: string, errorCode: string, message: string): Promise<void> {
+		await seriesExportRepository.markFailed(exportId, errorCode, message);
+	}
+
+	async downloadArtifact(rawParams: unknown, rawQuery: unknown, actor: AuthenticatedUser, ctx: RequestClientContext) {
+		const { exportId } = SeriesExportIdParamsSchema.parse(rawParams);
+		const { artifact } = SeriesExportDownloadQuerySchema.parse(rawQuery ?? {});
+		const found = await seriesExportRepository.findForDownload(exportId);
+		if (!found) throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Exportação da série não encontrada.');
+		const { exp } = found;
+		if (exp.status !== 'ready' || !exp.zipStorageKey || !exp.pdfStorageKey) {
+			throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'O pacote desta exportação ainda não está disponível.');
+		}
+		const isPdf = artifact === 'pdf';
+		const key = isPdf ? exp.pdfStorageKey : exp.zipStorageKey;
+		const sha256 = (isPdf ? exp.pdfSha256 : exp.zipSha256)!;
+		const sizeBytes = isPdf ? exp.pdfSizeBytes : exp.zipSizeBytes;
+		const fileName = isPdf
+			? `SERIE_${found.protocolCode}_s${found.seriesNumber}.pdf`
+			: `PACOTE_SERIE_${found.protocolCode}_s${found.seriesNumber}.zip`;
+
+		await auditRepository.insert({
+			actorUserId: actor.id,
+			action: 'series_export_downloaded',
+			entityType: 'analysis_series',
+			entityId: exp.seriesId,
+			ipAddress: ctx.ipAddress,
+			userAgent: ctx.userAgent,
+			correlationId: ctx.correlationId,
+			metadata: { exportId, artifact, sha256, fileName, caseId: found.caseId },
+		});
+		const s3 = await storageRepository.getPrivateObjectStream(key, exp.storageBucket ?? undefined);
+		return {
+			stream: s3.stream,
+			contentType: isPdf ? 'application/pdf' : 'application/zip',
+			sizeBytes: sizeBytes ?? undefined,
+			sha256,
+			fileName,
+		};
+	}
+}
+
+export default new SeriesExportService();

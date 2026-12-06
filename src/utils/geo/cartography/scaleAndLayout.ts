@@ -53,7 +53,7 @@ export interface PaperLayoutSpec {
 	gridFontPt: number;
 }
 
-// Spec Parte II — Seção 1: Dimensões físicas milimétricas A3 / A4 Paisagem (300 DPI)
+// Spec Parte II - Seção 1: Dimensões físicas milimétricas A3 / A4 Paisagem (300 DPI)
 export const PAPER_LAYOUTS: Record<PaperFormat, PaperLayoutSpec> = {
 	A3: {
 		paperFormat: 'A3',
@@ -119,7 +119,7 @@ export interface LockedCartographicFrame {
 	mapBboxUtm: [number, number, number, number];
 }
 
-// Spec Parte II — Seção 2.2: Cálculo da Escala Cartográfica Travada e da Janela Exata UTM centrada na AOI
+// Spec Parte II - Seção 2.2: Cálculo da Escala Cartográfica Travada e da Janela Exata UTM centrada na AOI
 export function computeLockedCartographicFrame(
 	aoiBoundsUtm: [number, number, number, number],
 	paperFormat: PaperFormat,
@@ -229,4 +229,31 @@ export function formatDmsCoordinate(decimalDeg: number, axis: 'lat' | 'lon'): st
 	const minStr = String(adjMin).padStart(2, '0');
 	const secStr = String(sec).padStart(2, '0');
 	return `${adjDeg}°${minStr}'${secStr}"${hemi}`;
+}
+
+// DMS com casas decimais nos segundos (lista de vértices da carta-imagem: ex.: 9° 49' 19,68" S)
+export function formatDmsPrecise(decimalDeg: number, axis: 'lat' | 'lon', secDecimals = 2): string {
+	const abs = Math.abs(decimalDeg);
+	let deg = Math.floor(abs);
+	const minFloat = (abs - deg) * 60;
+	let min = Math.floor(minFloat);
+	const factor = 10 ** secDecimals;
+	let sec = Math.round((minFloat - min) * 60 * factor) / factor;
+	if (sec >= 60) {
+		sec = 0;
+		min += 1;
+	}
+	if (min >= 60) {
+		min = 0;
+		deg += 1;
+	}
+	const hemi = axis === 'lat' ? (decimalDeg >= 0 ? 'N' : 'S') : decimalDeg >= 0 ? 'E' : 'W';
+	return `${deg}° ${String(min).padStart(2, '0')}' ${sec.toFixed(secDecimals).replace('.', ',')}" ${hemi}`;
+}
+
+// Rótulo do fuso SIRGAS 2000 UTM a partir do EPSG (31977-31985 = 17S-25S; 31965-31976 = 11N-22N)
+export function utmZoneLabelFromSrid(srid: number): string {
+	if (srid >= 31977 && srid <= 31985) return `Zona ${srid - 31960}S`;
+	if (srid >= 31965 && srid <= 31976) return `Zona ${srid - 31954}N`;
+	return `EPSG:${srid}`;
 }

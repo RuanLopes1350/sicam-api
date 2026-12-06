@@ -42,7 +42,7 @@ const envSchema = z.object({
 	COOKIE_SECURE: booleanFromEnv.default(false),
 
 	MIN_AOI_AREA_HA: z.coerce.number().positive().default(0.5),
-	MAX_AOI_AREA_HA: z.coerce.number().positive().default(50000),
+	MAX_AOI_AREA_HA: z.coerce.number().positive().default(40000),
 	MAX_AOI_VERTICES: z.coerce.number().int().min(4).max(500).default(500),
 	MAX_ACTIVE_RUNS_PER_USER: z.coerce.number().int().min(1).max(10).default(2),
 	ENFORCE_IMPORTED_UF_COVERAGE: booleanFromEnv.default(true),

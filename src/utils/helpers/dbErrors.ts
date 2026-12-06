@@ -20,6 +20,8 @@ export function parseDatabaseError(error: unknown, context: string): DomainError
 					context,
 					pgCode,
 					constraint: candidate.constraint,
+					pgMessage: candidate.message,
+					pgDetail: candidate.detail,
 				},
 				'Erro de integridade/trigger retornado pelo PostgreSQL',
 			);
