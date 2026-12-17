@@ -248,6 +248,8 @@ export async function renderRunCartographicPlatePdf(params: {
 		cloudOverlayDataUri: cloudOverlayT0,
 		aoiGeoJson: bundle.aoiGeoJson,
 		features: [],
+		damageGeoJson: bundle.damage?.geoJson,
+		referencePoint: bundle.referencePoint?.lonLat,
 	});
 
 	const t1PanelSvg = renderMapPanelSvg({
@@ -258,6 +260,8 @@ export async function renderRunCartographicPlatePdf(params: {
 		cloudOverlayDataUri: cloudOverlayT1,
 		aoiGeoJson: bundle.aoiGeoJson,
 		features: bundle.activeFeatures,
+		damageGeoJson: bundle.damage?.geoJson,
+		referencePoint: bundle.referencePoint?.lonLat,
 	});
 
 	const insetWidthMm = lockedFrame.layout.footerBlocksMm[1] - 5.2;

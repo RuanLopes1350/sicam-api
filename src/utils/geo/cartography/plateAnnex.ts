@@ -31,8 +31,13 @@ const ROWS_PER_COLUMN: Record<PaperFormat, { first: number; next: number }> = {
 };
 const COLUMNS = 2;
 
-export function paginateVertices(total: number, paperFormat: PaperFormat): Array<[number, number]> {
-	const rows = ROWS_PER_COLUMN[paperFormat];
+export function paginateVertices(
+	total: number,
+	paperFormat: PaperFormat,
+	firstPageReservedRows = 0,
+): Array<[number, number]> {
+	const base = ROWS_PER_COLUMN[paperFormat];
+	const rows = { first: base.first - firstPageReservedRows, next: base.next };
 	const pages: Array<[number, number]> = [];
 	let start = 0;
 	do {
@@ -44,8 +49,10 @@ export function paginateVertices(total: number, paperFormat: PaperFormat): Array
 }
 
 export const ANNEX_CSS = `
+    .sheet.annex { padding: 8mm; color: #0F172A; }
     .annex { display: flex; flex-direction: column; gap: 3mm; break-before: page; page-break-before: always; overflow: hidden; }
     .annex-head { display: flex; justify-content: space-between; align-items: center; background: #0F172A; color: #F8FAFC; padding: 2.5mm 4mm; font-size: 3.6mm; font-weight: 700; }
+    .annex h4 { margin-top: 0; }
     .annex-boxes { display: flex; gap: 3mm; }
     .annex-box { flex: 1; border: 0.25mm solid #334155; padding: 2mm 3mm; font-size: 2.9mm; }
     .annex-box h4, .annex-title { font-size: 2.8mm; text-transform: uppercase; margin-bottom: 1.2mm; }
@@ -53,6 +60,7 @@ export const ANNEX_CSS = `
     .annex-box td { padding: 0.5mm 0; vertical-align: bottom; }
     .annex-box td:first-child { width: 34%; color: #475569; }
     .annex-blank { display: block; border-bottom: 0.2mm solid #94A3B8; }
+    .annex-key { font-size: 2.4mm; color: #475569; margin-bottom: 1mm; }
     .annex-cols { display: flex; gap: 4mm; align-items: flex-start; }
     .annex-cols table { width: 50%; border-collapse: collapse; font-size: 2.6mm; }
     .annex-cols th { text-align: left; background: #F1F5F9; padding: 0.6mm 1mm; border-bottom: 0.2mm solid #64748B; }
@@ -72,30 +80,66 @@ function dms(lat: number, lon: number): [string, string] {
 	];
 }
 
-function vertexTable(vertices: readonly PerimeterVertex[], offset: number): string {
+export interface LabeledVertex extends PerimeterVertex {
+	label: string;
+}
+
+// Lista única do anexo: primeiro o dano (D, ou D1, D2…), depois o limite do lote (L). Sem dano, só V1..Vn.
+export function listPlateVertices(bundle: CartographyRunBundle): LabeledVertex[] {
+	const lot = listPerimeterVertices(bundle.aoiGeoJson, bundle.utmSrid);
+	if (!bundle.damage) return lot.map((v, i) => ({ ...v, label: `V${i + 1}` }));
+	const parts = bundle.damage.geoJson.coordinates;
+	const damage = parts.flatMap((coordinates, part) =>
+		listPerimeterVertices({ type: 'Polygon', coordinates }, bundle.utmSrid).map((v, i) => ({
+			...v,
+			label: `D${parts.length > 1 ? part + 1 : ''}-V${i + 1}`,
+		})),
+	);
+	return [...damage, ...lot.map((v, i) => ({ ...v, label: `L-V${i + 1}` }))];
+}
+
+function vertexTable(vertices: readonly LabeledVertex[]): string {
 	if (vertices.length === 0) return '<table></table>';
 	const rows = vertices
-		.map((v, i) => {
+		.map((v) => {
 			const [lat, lon] = dms(v.lat, v.lon);
-			return `<tr><td>V${offset + i + 1}</td><td>${lat}</td><td>${lon}</td><td>${Math.round(v.e)}</td><td>${Math.round(v.n)}</td></tr>`;
+			return `<tr><td>${v.label}</td><td>${lat}</td><td>${lon}</td><td>${Math.round(v.e)}</td><td>${Math.round(v.n)}</td></tr>`;
 		})
 		.join('');
 	return `<table><thead><tr><th>Vértice</th><th>Latitude</th><th>Longitude</th><th>E (m)</th><th>N (m)</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
-/** Páginas de anexo da Carta-Imagem: identificação do responsável e todos os vértices da área. */
+function coordinateRows(label: string, [lon, lat]: [number, number], [e, n]: [number, number]): string {
+	const [latDms, lonDms] = dms(lat, lon);
+	return `<tr><td>${label}</td><td>${latDms}, ${lonDms}</td></tr>
+          <tr><td>${label} (UTM)</td><td>${Math.round(e)} E · ${Math.round(n)} N</td></tr>`;
+}
+
+/**
+ * Páginas de anexo da carta: identificação do responsável, áreas e todos os vértices.
+ * Devolve uma folha por item (elementos `.sheet.annex`).
+ */
 export function buildPlateAnnexPages(params: {
 	bundle: CartographyRunBundle;
 	paperFormat: PaperFormat;
 	fingerprint: string;
-}): string {
+	// Identificação da emissão no cabeçalho (ex.: "v2" na execução, "Série #1" na série)
+	issueLabel?: string;
+}): string[] {
 	const { bundle, paperFormat } = params;
-	const vertices = listPerimeterVertices(bundle.aoiGeoJson, bundle.utmSrid);
-	const pages = paginateVertices(vertices.length, paperFormat);
-	const [cLon, cLat] = bundle.aoiCentroidLonLat;
-	const [cE, cN] = bundle.aoiCentroidUtm;
-	const [cLatDms, cLonDms] = dms(cLat, cLon);
+	const { damage, referencePoint } = bundle;
+	const vertices = listPlateVertices(bundle);
+	// As linhas extras do quadro de áreas tiram espaço da tabela na primeira folha
+	const pages = paginateVertices(vertices.length, paperFormat, (damage ? 3 : 0) + (referencePoint ? 2 : 0));
 	const protocol = escapeHtmlStrict(bundle.protocolCode);
+	const issueLabel = escapeHtmlStrict(params.issueLabel ?? `v${bundle.version}`);
+
+	const areaRows = damage
+		? `<tr><td>Dano ambiental</td><td><strong>${formatAreaPtBr(damage.areaHa, 4)} ha</strong></td></tr>
+          <tr><td>Limite do lote</td><td>${formatAreaPtBr(bundle.aoiAreaHa, 4)} ha</td></tr>
+          ${coordinateRows('Centroide do dano', damage.centroidLonLat, damage.centroidUtm)}`
+		: `<tr><td>Área</td><td>${formatAreaPtBr(bundle.aoiAreaHa, 4)} ha</td></tr>
+          ${coordinateRows('Centroide', bundle.aoiCentroidLonLat, bundle.aoiCentroidUtm)}`;
 
 	const identification = `<div class="annex-boxes">
         <div class="annex-box"><h4>Identificação do responsável</h4><table>
@@ -103,27 +147,30 @@ export function buildPlateAnnexPages(params: {
           ${fieldRow('CPF / CNPJ', bundle.responsible.document)}
           ${fieldRow('Município', bundle.responsible.municipality)}
         </table></div>
-        <div class="annex-box"><h4>Área analisada</h4><table>
-          <tr><td>Área</td><td>${formatAreaPtBr(bundle.aoiAreaHa, 4)} ha</td></tr>
-          <tr><td>Centroide</td><td>${cLatDms}, ${cLonDms}</td></tr>
-          <tr><td>Centroide UTM</td><td>${Math.round(cE)} E · ${Math.round(cN)} N</td></tr>
+        <div class="annex-box"><h4>${damage ? 'Dano e lote' : 'Área analisada'}</h4><table>
+          ${areaRows}
+          ${referencePoint ? coordinateRows('Ponto de referência', referencePoint.lonLat, referencePoint.utm) : ''}
           <tr><td>Referencial</td><td>SIRGAS 2000 · UTM ${escapeHtmlStrict(utmZoneLabelFromSrid(bundle.utmSrid))} (EPSG:${bundle.utmSrid})</td></tr>
         </table></div>
       </div>`;
 
-	return pages
-		.map(([start, end], index) => {
-			const chunk = vertices.slice(start, end);
-			const half = Math.ceil(chunk.length / COLUMNS);
-			return `<div class="sheet annex">
-      <div class="annex-head"><span>ANEXO - IDENTIFICAÇÃO E VÉRTICES DA ÁREA ANALISADA</span><span>${protocol} · v${bundle.version}</span></div>
+	const subject = damage ? 'DANO AMBIENTAL' : 'ÁREA ANALISADA';
+	const key = damage
+		? '<div class="annex-key">D: vértices do dano ambiental · L: vértices do limite do lote</div>'
+		: '';
+
+	return pages.map(([start, end], index) => {
+		const chunk = vertices.slice(start, end);
+		const half = Math.ceil(chunk.length / COLUMNS);
+		return `<div class="sheet annex">
+      <div class="annex-head"><span>ANEXO - IDENTIFICAÇÃO E VÉRTICES: ${subject}</span><span>${protocol} · ${issueLabel}</span></div>
       ${index === 0 ? identification : ''}
       <div>
-        <div class="annex-title">Vértices do perímetro (${vertices.length})</div>
-        <div class="annex-cols">${vertexTable(chunk.slice(0, half), start)}${vertexTable(chunk.slice(half), start + half)}</div>
+        <div class="annex-title">Vértices dos perímetros (${vertices.length})</div>
+        ${key}
+        <div class="annex-cols">${vertexTable(chunk.slice(0, half))}${vertexTable(chunk.slice(half))}</div>
       </div>
       <div class="annex-foot"><span>SHA-256 Dados ${escapeHtmlStrict(params.fingerprint.slice(0, 24))}…</span><span>Anexo ${index + 1}/${pages.length}</span></div>
     </div>`;
-		})
-		.join('\n');
+	});
 }

@@ -1,6 +1,7 @@
 import type { FeatureClass } from '../../../config/db/schema/enums.js';
 import { projectCoords } from '../projRegistry.js';
-import type { AoiPolygonGeoJson } from '../../validation/caseValidation.js';
+import type { AoiPolygonGeoJson, DamageGeoJson } from '../../validation/caseValidation.js';
+import { DAMAGE_COLOR, LOT_COLOR, REFERENCE_COLOR } from './annotationStyle.js';
 import type { DetectedFeaturePolygonGeoJson } from '../../validation/runValidation.js';
 import {
 	formatUtmMetersLabel,
@@ -223,6 +224,8 @@ export function renderMapPanelSvg(params: {
 	cloudOverlayDataUri?: string | null;
 	aoiGeoJson: AoiPolygonGeoJson;
 	features: ReadonlyArray<CartographicVectorFeatureInput>;
+	damageGeoJson?: DamageGeoJson | null;
+	referencePoint?: [number, number] | null;
 }): string {
 	const { panelKey, frame, utmSrid, rgbDataUri, cloudOverlayDataUri, aoiGeoJson, features } = params;
 	const {
@@ -322,6 +325,25 @@ export function renderMapPanelSvg(params: {
 		})
 		.join('\n');
 
+	const { damageGeoJson, referencePoint } = params;
+	// Com o dano marcado, o contorno principal é o do dano e a AOI passa a limite do lote (tracejado)
+	const aoiOutlineSvg = damageGeoJson
+		? `<path d="${aoiPath}" fill="none" stroke="#000000" stroke-width="0.90" stroke-linejoin="round" />
+      <path d="${aoiPath}" fill="none" stroke="${LOT_COLOR}" stroke-width="0.50" stroke-dasharray="2.2 1.4" stroke-linejoin="round" />`
+		: `<path d="${aoiPath}" fill="none" stroke="#000000" stroke-width="0.90" stroke-linejoin="round" />
+      <path d="${aoiPath}" fill="none" stroke="#FFD600" stroke-width="0.45" stroke-linejoin="round" />`;
+	let annotationsSvg = '';
+	if (damageGeoJson) {
+		const damagePath = ringsGeoJsonToSvgPath(damageGeoJson.coordinates.flat(), utmSrid, frame);
+		annotationsSvg += `<path data-role="damage" d="${damagePath}" fill="none" stroke="#000000" stroke-width="1.05" stroke-linejoin="round" />
+      <path d="${damagePath}" fill="none" stroke="${DAMAGE_COLOR}" stroke-width="0.60" stroke-linejoin="round" />`;
+	}
+	if (referencePoint) {
+		const [re, rn] = projectCoords('EPSG:4674', `EPSG:${utmSrid}`, referencePoint[0], referencePoint[1]);
+		const [rx, ry] = utmToPanelMm(re, rn, frame);
+		annotationsSvg += `<circle data-role="reference-point" cx="${rx.toFixed(2)}" cy="${ry.toFixed(2)}" r="1.1" fill="${REFERENCE_COLOR}" stroke="#FFFFFF" stroke-width="0.35" />`;
+	}
+
 	const cloudImageSvg = cloudOverlayDataUri
 		? `<image href="${cloudOverlayDataUri}" x="${gutter}" y="${gutter}" width="${innerW}" height="${innerH}" preserveAspectRatio="none" />`
 		: '';
@@ -351,8 +373,8 @@ export function renderMapPanelSvg(params: {
       <image href="${rgbDataUri}" x="${gutter}" y="${gutter}" width="${innerW}" height="${innerH}" preserveAspectRatio="none" />
       ${cloudImageSvg}
       ${featuresSvg}
-      <path d="${aoiPath}" fill="none" stroke="#000000" stroke-width="0.90" stroke-linejoin="round" />
-      <path d="${aoiPath}" fill="none" stroke="#FFD600" stroke-width="0.45" stroke-linejoin="round" />
+      ${aoiOutlineSvg}
+      ${annotationsSvg}
       ${aoiLocatorBracketsSvg}
       ${crosshairsSvg}
       ${labelsSvg}

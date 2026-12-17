@@ -391,6 +391,8 @@ describe('Task API-09 - Motor Cartográfico A4/A3 (300 DPI) - Testes Unitários'
 				aoiCenterUtm: [804500, 8594500],
 				aoiCentroidLonLat: [-60.2, -12.7],
 				aoiCentroidUtm: [804500, 8594500],
+				damage: null,
+				referencePoint: null,
 				responsible: { name: 'Fulano <b>de Teste</b>', document: '529.982.247-25', municipality: null },
 				t0Provider: 'aws_earth_search',
 				t0Collection: 'sentinel-2-l2a',
@@ -472,6 +474,45 @@ describe('Task API-09 - Motor Cartográfico A4/A3 (300 DPI) - Testes Unitários'
 			expect(html).not.toContain('<td>V5</td>');
 			expect(paginateVertices(56, 'A4')).toEqual([[0, 56]]);
 			expect(paginateVertices(130, 'A4')).toEqual([[0, 56], [56, 128], [128, 130]]);
+
+			// Com dano marcado: legenda, centroide do dano, vértices D e L, ponto de referência e vetores
+			const damageRing = makeUtmBoxAoi(804200, 8594200, 804400, 8594400, 31980).coordinates;
+			const damageGeoJson = { type: 'MultiPolygon' as const, coordinates: [damageRing] };
+			const annotated: CartographyRunBundle = {
+				...dummyBundle,
+				damage: { geoJson: damageGeoJson, areaHa: 4, centroidLonLat: [-60.2, -12.7], centroidUtm: [804300, 8594300] },
+				referencePoint: { lonLat: [-60.2, -12.7], utm: [804300, 8594300] },
+			};
+			const annotatedHtml = await buildCartographicPlateHtml({
+				bundle: annotated,
+				frame,
+				paperFormat: 'A3',
+				t0PanelSvg: '<svg></svg>',
+				t1PanelSvg: '<svg></svg>',
+				ibgeInsetSvg: '<svg></svg>',
+				issuer: { fullName: 'Emissor', registrationCode: 'ANA-99' },
+				datasetFingerprintSha256: 'a'.repeat(64),
+				emittedAt: new Date('2026-11-26T18:00:00Z'),
+			});
+			expect(annotatedHtml).toContain('Dano ambiental de 4,0000 hectares');
+			expect(annotatedHtml).toContain('Centroide do dano');
+			expect(annotatedHtml).toContain('Ponto de referência');
+			expect(annotatedHtml).toContain('<td>D-V4</td>');
+			expect(annotatedHtml).toContain('<td>L-V4</td>');
+
+			const panel = renderMapPanelSvg({
+				panelKey: 't1',
+				frame,
+				utmSrid: 31980,
+				rgbDataUri: 'data:image/png;base64,AA==',
+				aoiGeoJson: annotated.aoiGeoJson,
+				features: [],
+				damageGeoJson,
+				referencePoint: [-60.2, -12.7],
+			});
+			expect(panel).toContain('data-role="damage"');
+			expect(panel).toContain('data-role="reference-point"');
+			expect(panel).toContain('stroke-dasharray');
 		});
 	});
 

@@ -193,6 +193,19 @@ describe('Task API-10 - Exporters CSV/GeoJSON/KML, Manifesto SHA-256 e Empacotam
 				'03_vetores/regeneracao.kml',
 			]);
 
+			const annotated = buildAllVectorAndTabularArtifacts(
+				{
+					...ctx,
+					damage: { areaHa: 4, geoJson: { type: 'MultiPolygon', coordinates: [ctx.aoiGeoJson.coordinates] } },
+					referencePoint: [-60.2, -12.7],
+				},
+				features,
+			);
+			const file = (path: string) => annotated.find((a) => a.path === path)!.buffer.toString('utf8');
+			expect(JSON.parse(file('03_vetores/dano_ambiental.geojson')).features[0].geometry.type).toBe('MultiPolygon');
+			expect(file('03_vetores/dano_ambiental.kml')).toContain('<MultiGeometry>');
+			expect(file('03_vetores/ponto_referencia.kml')).toContain('<coordinates>-60.2,-12.7,0</coordinates>');
+
 			const aoiGeo = JSON.parse(buildAoiGeoJsonBuffer(ctx).toString('utf8'));
 			expect(aoiGeo.type).toBe('FeatureCollection');
 			expect(aoiGeo.features).toHaveLength(1);

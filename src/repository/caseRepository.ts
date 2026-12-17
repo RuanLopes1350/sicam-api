@@ -5,7 +5,7 @@ import type { RunStatus } from '../config/db/schema/enums.js';
 import { analysisRuns } from '../config/db/schema/runs.js';
 import { users } from '../config/db/schema/users.js';
 import { parseDatabaseError } from '../utils/helpers/dbErrors.js';
-import type { AoiPolygonGeoJson } from '../utils/validation/caseValidation.js';
+import type { AoiPolygonGeoJson, DamageGeoJson } from '../utils/validation/caseValidation.js';
 
 export interface PostgisGeometryEvaluation {
 	isValid: boolean;
@@ -294,6 +294,10 @@ class CaseRepository {
 					responsibleName: analysisCases.responsibleName,
 					responsibleDocument: analysisCases.responsibleDocument,
 					responsibleMunicipality: analysisCases.responsibleMunicipality,
+					damageGeoJson: sql<DamageGeoJson | null>`(ST_AsGeoJSON(${analysisCases.damageGeom}, 7)::jsonb - 'crs')`,
+					damageAreaHa: analysisCases.damageAreaHa,
+					referenceLon: sql<number | null>`ST_X(${analysisCases.referencePoint})::float8`,
+					referenceLat: sql<number | null>`ST_Y(${analysisCases.referencePoint})::float8`,
 				})
 				.from(analysisCases)
 				.innerJoin(users, eq(analysisCases.createdBy, users.id))
@@ -481,6 +485,81 @@ class CaseRepository {
 			return await this.findByIdWithRuns(caseId, db);
 		} catch (error) {
 			throw parseDatabaseError(error, 'CaseRepository.updateMetadataById');
+		}
+	}
+
+	// Confere o dano e o ponto de referência contra o limite do lote (AOI) do caso
+	async evaluateAnnotations(
+		caseId: string,
+		damageGeoJson: string | null,
+		referencePoint: [number, number] | null,
+	) {
+		try {
+			const res = await getPool().query<{
+				is_valid: boolean | null;
+				valid_reason: string | null;
+				outside_parts: number[] | null;
+				reference_distance_m: number | null;
+			}>(
+				`
+        WITH c AS (SELECT aoi_geom, utm_srid FROM analysis_cases WHERE id = $1),
+        d AS (
+          SELECT CASE WHEN $2::text IS NULL THEN NULL
+                 ELSE ST_SetSRID(ST_GeomFromGeoJSON($2::text), 4674) END AS geom
+        )
+        SELECT
+          ST_IsValid(d.geom) AS is_valid,
+          ST_IsValidReason(d.geom) AS valid_reason,
+          CASE WHEN ST_IsValid(d.geom) THEN (
+            SELECT array_agg(p.path[1] - 1 ORDER BY p.path[1])
+            FROM ST_Dump(d.geom) AS p
+            WHERE ST_Area(ST_Intersection(p.geom, c.aoi_geom)) = 0
+          ) END AS outside_parts,
+          CASE WHEN $3::float8 IS NULL THEN NULL ELSE ST_Distance(
+            ST_Transform(ST_SetSRID(ST_MakePoint($3::float8, $4::float8), 4674), c.utm_srid),
+            ST_Transform(c.aoi_geom, c.utm_srid)
+          )::float8 END AS reference_distance_m
+        FROM c, d
+        `,
+				[caseId, damageGeoJson, referencePoint?.[0] ?? null, referencePoint?.[1] ?? null],
+			);
+			const row = res.rows[0];
+			if (!row) {
+				return null;
+			}
+			return {
+				isValid: row.is_valid ?? true,
+				validReason: row.valid_reason,
+				outsideParts: row.outside_parts ?? [],
+				referenceDistanceM: row.reference_distance_m,
+			};
+		} catch (error) {
+			throw parseDatabaseError(error, 'CaseRepository.evaluateAnnotations');
+		}
+	}
+
+	async updateAnnotationsById(
+		caseId: string,
+		damageGeoJson: string | null,
+		referencePoint: [number, number] | null,
+		db: DbExecutor = getDb(),
+	) {
+		try {
+			await db
+				.update(analysisCases)
+				.set({
+					damageGeom: damageGeoJson
+						? sql`ST_SetSRID(ST_GeomFromGeoJSON(${damageGeoJson}), 4674)`
+						: null,
+					referencePoint: referencePoint
+						? sql`ST_SetSRID(ST_MakePoint(${referencePoint[0]}, ${referencePoint[1]}), 4674)`
+						: null,
+				})
+				.where(eq(analysisCases.id, caseId));
+
+			return await this.findByIdWithRuns(caseId, db);
+		} catch (error) {
+			throw parseDatabaseError(error, 'CaseRepository.updateAnnotationsById');
 		}
 	}
 

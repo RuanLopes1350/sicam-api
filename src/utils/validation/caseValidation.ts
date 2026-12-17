@@ -11,6 +11,30 @@ export const AoiPolygonGeoJsonSchema = z
 	})
 	.strict();
 
+// Dano ambiental: um ou mais polígonos (um anel cada). Sempre MultiPolygon, mesmo com um só.
+export const DamageGeoJsonSchema = z
+	.object({
+		type: z.literal('MultiPolygon'),
+		coordinates: z.array(z.array(z.array(GeoJsonPointTupleSchema))),
+	})
+	.strict();
+
+// PUT substitui as duas anotações; null apaga.
+export const CaseAnnotationsBodySchema = z
+	.object({
+		damageGeoJson: DamageGeoJsonSchema.nullable(),
+		referencePoint: GeoJsonPointTupleSchema.nullable(),
+	})
+	.strict();
+
+export const CaseAnnotationsSchema = z
+	.object({
+		damageGeoJson: DamageGeoJsonSchema.nullable(),
+		damageAreaHa: z.number().nullable(),
+		referencePoint: GeoJsonPointTupleSchema.nullable(),
+	})
+	.strict();
+
 // Identificação do responsável: opcional. Vazio ou null deixa o campo em branco na carta.
 const optionalText = (max: number) => z.string().trim().max(max).nullable().optional();
 
@@ -181,10 +205,12 @@ export const CaseRunSummarySchema = z
 	.strict();
 
 export const CaseDetailResponseSchema = CaseWithResponsibleSchema.extend({
+	annotations: CaseAnnotationsSchema,
 	runs: z.array(CaseRunSummarySchema),
 }).strict();
 
 export type AoiPolygonGeoJson = z.infer<typeof AoiPolygonGeoJsonSchema>;
+export type DamageGeoJson = z.infer<typeof DamageGeoJsonSchema>;
 export type CreateCaseBody = z.infer<typeof CreateCaseBodySchema>;
 export type UpdateCaseBody = z.infer<typeof UpdateCaseBodySchema>;
 export type ListCasesQuery = z.infer<typeof ListCasesQuerySchema>;

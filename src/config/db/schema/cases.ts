@@ -10,7 +10,7 @@ import {
 	timestamp,
 	uuid,
 } from 'drizzle-orm/pg-core';
-import { geometryPolygon4674 } from '../customTypes.js';
+import { geometryMultiPolygon4674, geometryPoint4674, geometryPolygon4674 } from '../customTypes.js';
 import { ibgeMunicipalities } from './territories.js';
 import { users } from './users.js';
 
@@ -53,6 +53,10 @@ export const analysisCases = pgTable('analysis_cases', {
 	aoiAreaHa: numeric('aoi_area_ha', { precision: 14, scale: 4 }).notNull(),
 	aoiPerimeterM: numeric('aoi_perimeter_m', { precision: 14, scale: 2 }).notNull(),
 	utmSrid: integer('utm_srid').notNull(),
+	// Anotações do analista sobre o lote (AOI): dano ambiental e ponto de referência
+	damageGeom: geometryMultiPolygon4674('damage_geom'),
+	damageAreaHa: numeric('damage_area_ha', { precision: 14, scale: 4 }),
+	referencePoint: geometryPoint4674('reference_point'),
 	createdBy: uuid('created_by')
 		.notNull()
 		.references(() => users.id, { onDelete: 'restrict' }),

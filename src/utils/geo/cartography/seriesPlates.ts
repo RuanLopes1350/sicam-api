@@ -1,5 +1,7 @@
 import type { FeatureClass } from '../../../config/db/schema/enums.js';
 import { type BrandInfo, brandHeaderHtml } from './brand.js';
+import { DAMAGE_COLOR, LOT_COLOR, LOT_LEGEND_LABEL, REFERENCE_COLOR, REFERENCE_LEGEND_LABEL } from './annotationStyle.js';
+import { ANNEX_CSS } from './plateAnnex.js';
 import { escapeHtmlStrict } from './plateTemplateHtml.js';
 import { computeGraphicScaleBar, renderGraphicScaleBarSvg, renderTrueNorthArrowSvg } from './scaleBarSvg.js';
 import {
@@ -67,6 +69,13 @@ export interface SheetCommon {
 	insetSvg: string;
 	// Vértices do perímetro da AOI (anel externo, sem o ponto de fechamento) e centroide
 	aoiVertices: Array<{ lon: number; lat: number; e: number; n: number }>;
+	// Dano ambiental marcado pelo analista (vértices já rotulados) e ponto de referência
+	damage?: {
+		areaHa: number;
+		centroidLonLat: [number, number];
+		vertices: Array<{ label: string; lon: number; lat: number; e: number; n: number }>;
+	} | null;
+	referencePoint?: [number, number] | null;
 	// Ex.: "Sentinel-2 L2A (2021-2025); Landsat 5 (2008)"
 	imageryLine: string;
 	// Identificação do responsável: preparada, mas sem fonte de dados ainda (cadastro SEDAM); null = campos em branco
@@ -90,19 +99,20 @@ const MAX_VERTICES_LISTED = 6;
 
 // Vértices do perímetro: graus/min/seg (como nas cartas-imagem de campo) + UTM, centroide ao final
 function verticesBox(common: SheetCommon, maxListed = MAX_VERTICES_LISTED): string {
-	const vs = common.aoiVertices;
+	const { damage } = common;
+	const vs = damage ? damage.vertices : common.aoiVertices.map((v, i) => ({ ...v, label: `V${i + 1}` }));
 	if (vs.length === 0) return '';
 	const shown = vs.slice(0, maxListed);
 	const rows = shown
 		.map(
-			(v, i) =>
-				`<tr><td>V${i + 1}</td><td>${escapeHtmlStrict(formatDmsPrecise(v.lat, 'lat'))}, ${escapeHtmlStrict(formatDmsPrecise(v.lon, 'lon'))}</td><td style="text-align:right;color:#475569">E ${Math.round(v.e)} · N ${Math.round(v.n)}</td></tr>`,
+			(v) =>
+				`<tr><td>${v.label}</td><td>${escapeHtmlStrict(formatDmsPrecise(v.lat, 'lat'))}, ${escapeHtmlStrict(formatDmsPrecise(v.lon, 'lon'))}</td><td style="text-align:right;color:#475569">E ${Math.round(v.e)} · N ${Math.round(v.n)}</td></tr>`,
 		)
 		.join('');
-	const more = vs.length > shown.length ? `<div style="font-size:2.3mm;color:#64748B;margin-top:.6mm">+ ${vs.length - shown.length} vértices (lista completa no GeoJSON/KML do pacote técnico).</div>` : '';
-	const [lon, lat] = common.aoiCenterLonLat;
-	return `<div class="box"><h4>Vértices da AOI</h4><table class="vtx">${rows}
-		<tr><td>Centro</td><td>${escapeHtmlStrict(formatDmsPrecise(lat, 'lat'))}, ${escapeHtmlStrict(formatDmsPrecise(lon, 'lon'))}</td><td></td></tr></table>${more}</div>`;
+	const more = vs.length > shown.length ? `<div style="font-size:2.3mm;color:#64748B;margin-top:.6mm">+ ${vs.length - shown.length} vértices (lista completa no anexo).</div>` : '';
+	const [lon, lat] = damage ? damage.centroidLonLat : common.aoiCenterLonLat;
+	return `<div class="box"><h4>${damage ? 'Vértices do dano ambiental' : 'Vértices da AOI'}</h4><table class="vtx">${rows}
+		<tr><td>${damage ? 'Centroide' : 'Centro'}</td><td>${escapeHtmlStrict(formatDmsPrecise(lat, 'lat'))}, ${escapeHtmlStrict(formatDmsPrecise(lon, 'lon'))}</td><td></td></tr></table>${more}</div>`;
 }
 
 function elaborationBox(common: SheetCommon): string {
@@ -134,7 +144,7 @@ function infoBlocks(common: SheetCommon, rows: Array<[string, string]>, legendHt
 		<div class="box"><h4>Dados de verificação</h4><table class="kv">
 			<tr><td>Município / UF</td><td>${escapeHtmlStrict(common.municipality ?? '-')} / ${escapeHtmlStrict(common.uf ?? '-')}</td></tr>
 			<tr><td>Centro da AOI</td><td>${formatDmsCoordinate(lat, 'lat')} · ${formatDmsCoordinate(lon, 'lon')}</td></tr>
-			<tr><td>Área da AOI</td><td>${formatAreaPtBr(common.aoiAreaHa)} ha</td></tr>
+			${areaKvRows(common)}
 			<tr><td>Escala</td><td>${formatScaleRatio(common.frame.scaleDenominator)} (A4)</td></tr>
 			${kv}</table></div>
 		<div class="box"><h4>Legenda</h4><div class="legend">${legendHtml}</div>
@@ -144,7 +154,23 @@ function infoBlocks(common: SheetCommon, rows: Array<[string, string]>, legendHt
 	</div>`;
 }
 
-const AOI_LEGEND = `<span><i class="sw" style="background:#FFD600"></i>Perímetro da AOI</span>`;
+function areaKvRows(common: SheetCommon): string {
+	return common.damage
+		? `<tr><td>Dano ambiental</td><td><strong>${formatAreaPtBr(common.damage.areaHa, 4)} ha</strong></td></tr>
+			<tr><td>Área do lote</td><td>${formatAreaPtBr(common.aoiAreaHa)} ha</td></tr>`
+		: `<tr><td>Área da AOI</td><td>${formatAreaPtBr(common.aoiAreaHa)} ha</td></tr>`;
+}
+
+// Legenda dos mapas com grade UTM (folhas por ano e de comparação)
+function mapLegend(common: SheetCommon): string {
+	const outline = common.damage
+		? `<span><i class="sw" style="background:#fff;border:.5mm solid ${DAMAGE_COLOR}"></i>Dano ambiental</span><span><i class="sw" style="background:#fff;border:.45mm dashed ${LOT_COLOR}"></i>${LOT_LEGEND_LABEL}</span>`
+		: '<span><i class="sw" style="background:#FFD600"></i>Perímetro da AOI</span>';
+	const reference = common.referencePoint
+		? `<span><i class="sw" style="background:${REFERENCE_COLOR};border-radius:50%;width:2.6mm"></i>${REFERENCE_LEGEND_LABEL}</span>`
+		: '';
+	return outline + reference;
+}
 
 export function buildYearSheet(
 	common: SheetCommon,
@@ -162,7 +188,7 @@ export function buildYearSheet(
 		common,
 		`Cena de ${d.year} · ${common.title}`,
 		`Carta-Imagem da série · ${d.acquiredAt}`,
-		`<div class="body"><div class="col-map">${panelSvg}<div style="margin-top:2.5mm">${verticesBox(common)}</div></div>${infoBlocks(common, rows, AOI_LEGEND)}</div>`,
+		`<div class="body"><div class="col-map">${panelSvg}<div style="margin-top:2.5mm">${verticesBox(common)}</div></div>${infoBlocks(common, rows, mapLegend(common))}</div>`,
 	);
 }
 
@@ -192,7 +218,7 @@ export function buildComparisonSheet(
 	];
 	const used = new Set(d.featureClasses);
 	const legend =
-		AOI_LEGEND +
+		mapLegend(common) +
 		(Object.keys(FEATURE_LEGEND) as FeatureClass[])
 			.filter((c) => used.has(c) || c === 'deforestation')
 			.map((c) => `<span><i class="sw" style="background:${FEATURE_LEGEND[c].color}"></i>${FEATURE_LEGEND[c].label}</span>`)
@@ -258,7 +284,7 @@ export function buildSummarySheet(common: SheetCommon, d: SummaryData): string {
 			<div class="box"><h4>Série</h4><table class="kv">
 				<tr><td>Caso</td><td>${escapeHtmlStrict(common.title)}</td></tr>
 				<tr><td>Município / UF</td><td>${escapeHtmlStrict(common.municipality ?? '-')} / ${escapeHtmlStrict(common.uf ?? '-')}</td></tr>
-				<tr><td>Área da AOI</td><td>${formatAreaPtBr(common.aoiAreaHa)} ha</td></tr>
+				${areaKvRows(common)}
 				<tr><td>Estratégia</td><td>${escapeHtmlStrict(d.strategy)} · referência ${d.referenceYear}</td></tr>
 				<tr><td>Preset / motor</td><td>${escapeHtmlStrict(d.presetName)} · ${escapeHtmlStrict(d.engineVersion)}</td></tr>
 				<tr><td>Resultado do plano</td><td>${escapeHtmlStrict(d.planOutcomeLabel)}</td></tr></table></div>
@@ -345,8 +371,13 @@ export function buildMainSheet(common: SheetCommon, d: MainSheetData): string {
 			</div>
 			<div class="col-info" style="flex:1;gap:2mm">
 				<div class="box"><h4>Legenda</h4><div class="legend" style="flex-direction:column;gap:.8mm">
-					<span><i class="sw" style="background:#E11D48;border-radius:50%;width:2.6mm"></i>Ponto de referência (centro da AOI)</span>
-					<span><i class="sw" style="background:#fff;border:.5mm solid #E11D48"></i>Área de análise (AOI): ${formatAreaPtBr(common.aoiAreaHa, 4)} ha</span>
+					<span><i class="sw" style="background:#E11D48;border-radius:50%;width:2.6mm"></i>${common.referencePoint ? REFERENCE_LEGEND_LABEL : 'Ponto de referência (centro da AOI)'}</span>
+					${
+						common.damage
+							? `<span><i class="sw" style="background:#fff;border:.5mm solid ${DAMAGE_COLOR}"></i>Dano ambiental de ${formatAreaPtBr(common.damage.areaHa, 4)} hectares</span>
+					<span><i class="sw" style="background:#fff;border:.45mm dashed #E11D48"></i>${LOT_LEGEND_LABEL}: ${formatAreaPtBr(common.aoiAreaHa, 4)} ha</span>`
+							: `<span><i class="sw" style="background:#fff;border:.5mm solid #E11D48"></i>Área de análise (AOI): ${formatAreaPtBr(common.aoiAreaHa, 4)} ha</span>`
+					}
 					<span><i class="sw" style="background:#B45309"></i>Vias (croqui): principais · secundárias · locais</span>
 					<span><i class="sw" style="background:#E8EEF9"></i>Limites municipais (mapa do estado)</span></div></div>
 				<div class="box"><h4>Resultado da análise</h4><table class="kv">${kv}</table></div>
@@ -380,5 +411,5 @@ export function buildAccessSheet(common: SheetCommon, sketchSvg: string, roadsAv
 }
 
 export function wrapSheetsHtml(sheets: readonly string[]): string {
-	return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><style>${CSS}</style></head><body>${sheets.join('\n')}</body></html>`;
+	return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><style>${CSS}${ANNEX_CSS}</style></head><body>${sheets.join('\n')}</body></html>`;
 }
