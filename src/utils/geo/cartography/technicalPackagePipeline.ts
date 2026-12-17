@@ -130,6 +130,8 @@ export async function buildRunTechnicalPackage(
 			aoiPerimeterM: supplement.aoiPerimeterM,
 			utmSrid: bundle.utmSrid,
 			aoiGeoJson: bundle.aoiGeoJson,
+			damage: bundle.damage,
+			referencePoint: bundle.referencePoint?.lonLat,
 			runId: bundle.runId,
 			version: bundle.version,
 			t0AcquiredAt: bundle.t0AcquiredAt,

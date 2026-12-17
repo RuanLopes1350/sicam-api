@@ -32,6 +32,18 @@ class CaseController {
 		return caseService.getCaseById(request.params, viewer);
 	}
 
+	async updateAnnotations(request: FastifyRequest, _reply: FastifyReply) {
+		const actor = assertAuthorizedUser(request.authUser, ['analyst']);
+		assertRequiredParams(request.params, ['caseId']);
+		assertBodyObject(request.body);
+		return caseService.updateCaseAnnotations(
+			request.params,
+			request.body,
+			actor,
+			extractClientContext(request),
+		);
+	}
+
 	async updateCase(request: FastifyRequest, _reply: FastifyReply) {
 		const actor = assertAuthorizedUser(request.authUser, ['analyst']);
 		assertRequiredParams(request.params, ['caseId']);

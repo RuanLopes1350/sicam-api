@@ -1,5 +1,5 @@
 import type { FeatureClass, ReviewStatus } from '../../../config/db/schema/enums.js';
-import type { AoiPolygonGeoJson } from '../../validation/caseValidation.js';
+import type { AoiPolygonGeoJson, DamageGeoJson } from '../../validation/caseValidation.js';
 import type { DetectedFeaturePolygonGeoJson } from '../../validation/runValidation.js';
 import { formatDmsCoordinate } from './scaleAndLayout.js';
 
@@ -40,6 +40,8 @@ export interface VectorExportContext {
 	aoiPerimeterM: number;
 	utmSrid: number;
 	aoiGeoJson: AoiPolygonGeoJson;
+	damage?: { geoJson: DamageGeoJson; areaHa: number } | null;
+	referencePoint?: [number, number] | null;
 	runId: string;
 	version: number;
 	t0AcquiredAt: Date;
@@ -223,6 +225,61 @@ export function buildAoiGeoJsonBuffer(ctx: VectorExportContext): Buffer {
 	};
 
 	return Buffer.from(`${JSON.stringify(collection, null, 2)}\n`, 'utf8');
+}
+
+// Dano ambiental e ponto de referência marcados pelo analista: arquivos só quando existem
+function buildAnnotationArtifacts(ctx: VectorExportContext): GeneratedFileArtifact[] {
+	const artifacts: GeneratedFileArtifact[] = [];
+	const add = (
+		slug: string,
+		label: string,
+		geometry: object,
+		properties: Record<string, string | number>,
+		kmlGeometry: string,
+	) => {
+		const collection = {
+			type: 'FeatureCollection',
+			name: `${ctx.protocolCode}_${slug}`,
+			metadata: { crs: 'EPSG:4674', protocolCode: ctx.protocolCode, runVersion: ctx.version },
+			features: [{ type: 'Feature', geometry, properties }],
+		};
+		artifacts.push(
+			{
+				path: `03_vetores/${slug}.geojson`,
+				mimeType: 'application/geo+json; charset=utf-8',
+				buffer: Buffer.from(`${JSON.stringify(collection, null, 2)}\n`, 'utf8'),
+			},
+			{
+				path: `03_vetores/${slug}.kml`,
+				mimeType: 'application/vnd.google-earth.kml+xml; charset=utf-8',
+				buffer: wrapKmlDocument({
+					documentName: `${ctx.protocolCode} - ${label}`,
+					styleId: `sicam_${slug}`,
+					lineColor: 'ff952dff',
+					lineWidth: '2.5',
+					polyColor: '00000000',
+					polyFill: '0',
+					placemarksXml: `    <Placemark>
+      <name>${escapeXmlStrict(`${ctx.protocolCode} - ${label}`)}</name>
+      <styleUrl>#sicam_${slug}</styleUrl>
+${renderKmlExtendedData(Object.entries(properties))}
+      ${kmlGeometry}
+    </Placemark>`,
+				}),
+			},
+		);
+	};
+
+	if (ctx.damage) {
+		const { geoJson, areaHa } = ctx.damage;
+		const polygons = geoJson.coordinates.map((c) => renderKmlPolygonXml(c)).join('');
+		add('dano_ambiental', 'Dano ambiental', geoJson, { area_ha: Number(areaHa.toFixed(4)) }, `<MultiGeometry>${polygons}</MultiGeometry>`);
+	}
+	if (ctx.referencePoint) {
+		const [lon, lat] = ctx.referencePoint;
+		add('ponto_referencia', 'Ponto de referência', { type: 'Point', coordinates: [lon, lat] }, { longitude: lon, latitude: lat }, `<Point><coordinates>${lon},${lat},0</coordinates></Point>`);
+	}
+	return artifacts;
 }
 
 // RF-26: GeoJSON por classe temática (exclui falsos positivos descartados)
@@ -442,6 +499,7 @@ export function buildAllVectorAndTabularArtifacts(
 			mimeType: 'application/vnd.google-earth.kml+xml; charset=utf-8',
 			buffer: buildAoiKmlBuffer(ctx),
 		},
+		...buildAnnotationArtifacts(ctx),
 	];
 
 	for (const featureClass of EXPORT_CLASSES_ORDER) {

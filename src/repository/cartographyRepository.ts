@@ -14,7 +14,7 @@ import { users } from '../config/db/schema/users.js';
 import type { AlgorithmParams } from '../config/presets.js';
 import type { GeoJsonPolygonOrMulti } from '../utils/geo/cartography/insetMapSvg.js';
 import { parseDatabaseError } from '../utils/helpers/dbErrors.js';
-import type { AoiPolygonGeoJson } from '../utils/validation/caseValidation.js';
+import type { AoiPolygonGeoJson, DamageGeoJson } from '../utils/validation/caseValidation.js';
 import type { DetectedFeaturePolygonGeoJson } from '../utils/validation/runValidation.js';
 import type { StoredRunStacMetadata } from './runRepository.js';
 
@@ -46,6 +46,14 @@ export interface CartographyRunBundle {
 	aoiCentroidLonLat: [number, number];
 	aoiCentroidUtm: [number, number];
 	responsible: { name: string | null; document: string | null; municipality: string | null };
+	// Anotações do analista; null quando não marcadas
+	damage: {
+		geoJson: DamageGeoJson;
+		areaHa: number;
+		centroidLonLat: [number, number];
+		centroidUtm: [number, number];
+	} | null;
+	referencePoint: { lonLat: [number, number]; utm: [number, number] } | null;
 	t0Provider: StacProvider;
 	t0Collection: string;
 	t0ItemIds: string[];
@@ -144,6 +152,16 @@ export class CartographyRepository {
 					responsibleName: analysisCases.responsibleName,
 					responsibleDocument: analysisCases.responsibleDocument,
 					responsibleMunicipality: analysisCases.responsibleMunicipality,
+					damageGeoJson: sql<DamageGeoJson | null>`(ST_AsGeoJSON(${analysisCases.damageGeom}, 7)::jsonb - 'crs')`,
+					damageAreaHa: analysisCases.damageAreaHa,
+					damageCentroidLon: sql<number | null>`ST_X(ST_Centroid(${analysisCases.damageGeom}))::float8`,
+					damageCentroidLat: sql<number | null>`ST_Y(ST_Centroid(${analysisCases.damageGeom}))::float8`,
+					damageCentroidUtmE: sql<number | null>`ST_X(ST_Transform(ST_Centroid(${analysisCases.damageGeom}), ${analysisCases.utmSrid}))::float8`,
+					damageCentroidUtmN: sql<number | null>`ST_Y(ST_Transform(ST_Centroid(${analysisCases.damageGeom}), ${analysisCases.utmSrid}))::float8`,
+					referenceLon: sql<number | null>`ST_X(${analysisCases.referencePoint})::float8`,
+					referenceLat: sql<number | null>`ST_Y(${analysisCases.referencePoint})::float8`,
+					referenceUtmE: sql<number | null>`ST_X(ST_Transform(${analysisCases.referencePoint}, ${analysisCases.utmSrid}))::float8`,
+					referenceUtmN: sql<number | null>`ST_Y(ST_Transform(${analysisCases.referencePoint}, ${analysisCases.utmSrid}))::float8`,
 					t0Provider: analysisRuns.t0Provider,
 					t0Collection: analysisRuns.t0Collection,
 					t0ItemIds: analysisRuns.t0ItemIds,
@@ -267,6 +285,21 @@ export class CartographyRepository {
 					document: runHeader.responsibleDocument,
 					municipality: runHeader.responsibleMunicipality,
 				},
+				damage: runHeader.damageGeoJson
+					? {
+							geoJson: runHeader.damageGeoJson,
+							areaHa: Number(runHeader.damageAreaHa),
+							centroidLonLat: [runHeader.damageCentroidLon!, runHeader.damageCentroidLat!],
+							centroidUtm: [runHeader.damageCentroidUtmE!, runHeader.damageCentroidUtmN!],
+						}
+					: null,
+				referencePoint:
+					runHeader.referenceLon !== null
+						? {
+								lonLat: [runHeader.referenceLon, runHeader.referenceLat!],
+								utm: [runHeader.referenceUtmE!, runHeader.referenceUtmN!],
+							}
+						: null,
 				t0Provider: runHeader.t0Provider,
 				t0Collection: runHeader.t0Collection,
 				t0ItemIds: runHeader.t0ItemIds,

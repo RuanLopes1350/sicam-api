@@ -1,4 +1,5 @@
 import { type BrandInfo, brandHeaderHtml } from './brand.js';
+import { LOT_LEGEND_LABEL, REFERENCE_COLOR, REFERENCE_LEGEND_LABEL, DAMAGE_COLOR, LOT_COLOR } from './annotationStyle.js';
 import { ANNEX_CSS, buildPlateAnnexPages } from './plateAnnex.js';
 import QRCode from 'qrcode';
 import type { PaperFormat, StacProvider } from '../../../config/db/schema/enums.js';
@@ -121,8 +122,19 @@ export async function buildCartographicPlateHtml(
 				? `${bundle.primaryMunicipalityName}/${bundle.stateUf}`
 				: 'Território SIRGAS 2000 (sem malha IBGE local)';
 
-	const centerDmsLat = formatDmsCoordinate(bundle.aoiCentroidLonLat[1], 'lat');
-	const centerDmsLon = formatDmsCoordinate(bundle.aoiCentroidLonLat[0], 'lon');
+	// Como nas cartas de campo, o centroide informado é o do dano quando ele está marcado
+	const centroid = bundle.damage
+		? { label: 'Centroide do dano', lonLat: bundle.damage.centroidLonLat, utm: bundle.damage.centroidUtm }
+		: { label: 'Centroide', lonLat: bundle.aoiCentroidLonLat, utm: bundle.aoiCentroidUtm };
+	const centerDmsLat = formatDmsCoordinate(centroid.lonLat[1], 'lat');
+	const centerDmsLon = formatDmsCoordinate(centroid.lonLat[0], 'lon');
+	const lotLegend = bundle.damage
+		? `<div class="legend-row"><span class="swatch swatch-damage"></span><span>Dano ambiental de ${formatAreaPtBr(bundle.damage.areaHa, 4)} hectares</span></div>
+              <div class="legend-row"><span class="swatch swatch-lot"></span><span>${LOT_LEGEND_LABEL}</span></div>`
+		: `<div class="legend-row"><span class="swatch swatch-aoi"></span><span>Perímetro da Área de Interesse (AOI)</span></div>`;
+	const referenceLegend = bundle.referencePoint
+		? `<div class="legend-row"><span class="swatch swatch-ref"></span><span>${REFERENCE_LEGEND_LABEL}</span></div>`
+		: '';
 	const utmZoneLabel =
 		bundle.utmSrid >= 31977
 			? `${bundle.utmSrid - 31960}S`
@@ -316,6 +328,9 @@ export async function buildCartographicPlateHtml(
       background: #FFD600;
       border: 0.45mm solid #000000;
     }
+    .swatch-damage { background: #FFFFFF; border: 0.55mm solid ${DAMAGE_COLOR}; }
+    .swatch-lot { background: #FFFFFF; border: 0.45mm dashed ${LOT_COLOR}; }
+    .swatch.swatch-ref { width: ${isA3 ? '3.0mm' : '2.2mm'}; margin: 0 ${isA3 ? '1.25mm' : '0.9mm'}; border-radius: 50%; background: ${REFERENCE_COLOR}; }
     .swatch-def {
       background: repeating-linear-gradient(45deg, rgba(211,47,47,0.55), rgba(211,47,47,0.55) 1px, rgba(183,28,28,0.85) 1px, rgba(183,28,28,0.85) 2px);
       border-color: #B71C1C;
@@ -506,7 +521,8 @@ ${ANNEX_CSS}
           <div>
             <div class="block-title">Legenda Temática &amp; Escala</div>
             <div class="legend-grid">
-              <div class="legend-row"><span class="swatch swatch-aoi"></span><span>Perímetro da Área de Interesse (AOI)</span></div>
+              ${lotLegend}
+              ${referenceLegend}
               <div class="legend-row"><span class="swatch swatch-def"></span><span>Desmatamento / Supressão (Classe 1)</span></div>
               <div class="legend-row"><span class="swatch swatch-deg"></span><span>Degradação / Perda Parcial (Classe 2)</span></div>
               <div class="legend-row"><span class="swatch swatch-reg"></span><span>Regeneração Florestal (Classe 3)</span></div>
@@ -527,8 +543,8 @@ ${ANNEX_CSS}
           <div class="block-title">Localização Regional (IBGE)</div>
           <div class="inset-container">${ibgeInsetSvg}</div>
           <div class="inset-coords">
-            <div>Centroide (SIRGAS 2000): ${centerDmsLat}, ${centerDmsLon}</div>
-            <div>UTM Fuso ${utmZoneLabel}: ${formatUtmMetersLabel(bundle.aoiCentroidUtm[0], 'E')} / ${formatUtmMetersLabel(bundle.aoiCentroidUtm[1], 'N')}</div>
+            <div>${centroid.label} (SIRGAS 2000): ${centerDmsLat}, ${centerDmsLon}</div>
+            <div>UTM Fuso ${utmZoneLabel}: ${formatUtmMetersLabel(centroid.utm[0], 'E')} / ${formatUtmMetersLabel(centroid.utm[1], 'N')}</div>
           </div>
         </div>
 
@@ -550,6 +566,11 @@ ${ANNEX_CSS}
                   <td class="num">${formatAreaPtBr(bundle.aoiAreaHa, 4)}</td>
                   <td class="num">100,00%</td>
                 </tr>
+                ${
+									bundle.damage
+										? `<tr class="row-total"><td>Dano Ambiental Delimitado</td><td class="num">${formatAreaPtBr(bundle.damage.areaHa, 4)}</td><td class="num">${formatPctPtBr(pctOf(bundle.damage.areaHa))}%</td></tr>`
+										: ''
+								}
                 <tr>
                   <td>Área Analisada Limpa</td>
                   <td class="num">${formatAreaPtBr(bundle.validAnalyzedHa, 4)}</td>
@@ -613,7 +634,7 @@ ${ANNEX_CSS}
       </footer>
     </div>
   </div>
-  ${buildPlateAnnexPages({ bundle, paperFormat, fingerprint: datasetFingerprintSha256 })}
+  ${buildPlateAnnexPages({ bundle, paperFormat, fingerprint: datasetFingerprintSha256 }).join('\n')}
 </body>
 </html>`;
 }

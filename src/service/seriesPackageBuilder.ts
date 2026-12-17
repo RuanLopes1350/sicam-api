@@ -22,6 +22,7 @@ import {
 	type SheetCommon,
 	wrapSheetsHtml,
 } from '../utils/geo/cartography/seriesPlates.js';
+import { buildPlateAnnexPages, listPlateVertices } from '../utils/geo/cartography/plateAnnex.js';
 import {
 	buildSceneFrame,
 	EXPORT_MIN_LONG_SIDE_PX,
@@ -191,6 +192,7 @@ export async function buildSeriesPackage(
 			upscale > 1 ? EXPORT_MIN_LONG_SIDE_PX : 0,
 		);
 		const aoiRings = first.aoiGeoJson.coordinates as ReadonlyArray<ReadonlyArray<[number, number]>>;
+		const damageRings = first.damage?.geoJson.coordinates.flat() as ReadonlyArray<ReadonlyArray<[number, number]>> | undefined;
 		const pgw = buildWorldFile(frame);
 
 		const files: Array<{ path: string; buffer: Buffer; mimeType: string }> = [];
@@ -376,8 +378,18 @@ export async function buildSeriesPackage(
 			.limit(1);
 		const responsible = { name: caseRow?.name ?? null, document: caseRow?.doc ?? null, municipality: caseRow?.mun ?? null };
 		const brand = await brandingService.loadBrandInfo();
-		const common: SheetCommon = { ...commonBase, insetSvg: insetFor(128, 50), aoiVertices, imageryLine, responsible, brand };
-		const commonSummary: SheetCommon = { ...commonBase, insetSvg: insetFor(112, 56), aoiVertices, imageryLine, responsible, brand };
+		const annotations: Pick<SheetCommon, 'damage' | 'referencePoint'> = {
+			damage: first.damage
+				? {
+						areaHa: first.damage.areaHa,
+						centroidLonLat: first.damage.centroidLonLat,
+						vertices: listPlateVertices(first).filter((v) => v.label.startsWith('D')),
+					}
+				: null,
+			referencePoint: first.referencePoint?.lonLat ?? null,
+		};
+		const common: SheetCommon = { ...commonBase, ...annotations, insetSvg: insetFor(128, 50), aoiVertices, imageryLine, responsible, brand };
+		const commonSummary: SheetCommon = { ...commonBase, ...annotations, insetSvg: insetFor(112, 56), aoiVertices, imageryLine, responsible, brand };
 
 		// Fundo da prancha em JPEG (q90): a foto é a parte pesada do PDF; grade, AOI e feições continuam vetoriais
 		const jpegDataUri = async (pngDataUri: string) => {
@@ -401,6 +413,8 @@ export async function buildSeriesPackage(
 				),
 				aoiGeoJson: first.aoiGeoJson,
 				features,
+				damageGeoJson: first.damage?.geoJson,
+				referencePoint: first.referencePoint?.lonLat,
 			});
 
 		const sheetPaths: string[] = [];
@@ -471,6 +485,7 @@ export async function buildSeriesPackage(
 						bboxUtm: aFrame.bboxUtm,
 						utmSrid: first.utmSrid,
 						aoiRings4674: aoiRings,
+						damageRings4674: damageRings,
 						label: `${anchorInfo.sensor.replace(/^landsat-?/i, 'Landsat ')} · ${anchorInfo.acquiredAt.split('-').reverse().join('/')}`,
 						subLabel: `Âncora legal ${anchorInfo.year} · ${formatAreaPtBr(anchorInfo.forestCoverPct, 0)}% mata`,
 						nameForClip: `t${anchorInfo.year}`,
@@ -494,6 +509,7 @@ export async function buildSeriesPackage(
 					bboxUtm: panelFrame.bboxUtm,
 					utmSrid: first.utmSrid,
 					aoiRings4674: aoiRings,
+					damageRings4674: damageRings,
 					label: `${sensorOf(e?.provider ?? null).split(' ')[0]} · ${when}`,
 					subLabel: e?.forestCoverPct != null ? `Mata na AOI ${formatAreaPtBr(Number(e.forestCoverPct), 0)}%` : undefined,
 					nameForClip: `t${y}`,
@@ -535,11 +551,12 @@ export async function buildSeriesPackage(
 				bboxUtm: panelFrame.bboxUtm,
 				utmSrid: first.utmSrid,
 				aoiRings4674: aoiRings,
+				damageRings4674: damageRings,
 				label: `${sensorOf(refEpoch?.provider ?? null).split(' ')[0]} · ${refWhen}`,
 				subLabel: 'Ano de referência',
 				nameForClip: 'main',
 				outlineColor: '#E11D48',
-				refPoint: first.aoiCenterLonLat,
+				refPoint: first.referencePoint?.lonLat ?? first.aoiCenterLonLat,
 			});
 			sheetHtml.unshift(
 				buildMainSheet({ ...common, insetSvg: insetFor(70, 44) }, {
@@ -591,6 +608,17 @@ export async function buildSeriesPackage(
 			);
 			sheetPaths.push(`comparacoes/${c.from.year}-${c.to.year}/${c.from.year}-${c.to.year}_verificacao.png`);
 		}
+
+		// Anexo com identificação e todos os vértices (as pranchas listam só os primeiros)
+		buildPlateAnnexPages({
+			bundle: first,
+			paperFormat: 'A4',
+			fingerprint,
+			issueLabel: `Série #${series.seriesNumber}`,
+		}).forEach((sheet, i) => {
+			sheetHtml.push(sheet);
+			sheetPaths.push(`anexo_vertices/anexo_${String(i + 1).padStart(2, '0')}.png`);
+		});
 
 		const rendered = await renderSheetsToPdfAndPngs(wrapSheetsHtml(sheetHtml), sheetHtml.length, 'A4', pngScale);
 		rendered.sheetPngs.forEach((png, i) => {

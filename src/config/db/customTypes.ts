@@ -13,6 +13,12 @@ export const geometryMultiPolygon4674 = customType<{ data: string; driverData: s
 	},
 });
 
+export const geometryPoint4674 = customType<{ data: string; driverData: string }>({
+	dataType() {
+		return 'geometry(Point, 4674)';
+	},
+});
+
 export const inetType = customType<{ data: string; driverData: string }>({
 	dataType() {
 		return 'inet';

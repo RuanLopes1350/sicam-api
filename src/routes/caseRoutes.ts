@@ -3,6 +3,8 @@ import caseController from '../controller/caseController.js';
 import { requireAuth } from '../middlewares/requireAuth.js';
 import { ProblemDetailsSchema } from '../utils/helpers/problemDetails.js';
 import {
+	CaseAnnotationsBodySchema,
+	CaseAnnotationsSchema,
 	CaseDetailResponseSchema,
 	CaseIdParamsSchema,
 	CaseWithResponsibleSchema,
@@ -94,5 +96,28 @@ export const caseRoutes: FastifyPluginAsyncZod = async (app) => {
 			},
 		},
 		caseController.updateCase.bind(caseController),
+	);
+
+	app.put(
+		'/cases/:caseId/annotations',
+		{
+			config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+			preHandler: [requireAuth(['analyst'])],
+			schema: {
+				tags: ['Cases'],
+				summary: 'Substitui o dano ambiental e o ponto de referência marcados sobre o lote',
+				params: CaseIdParamsSchema,
+				body: CaseAnnotationsBodySchema,
+				response: {
+					200: CaseAnnotationsSchema,
+					400: ProblemDetailsSchema,
+					401: ProblemDetailsSchema,
+					403: ProblemDetailsSchema,
+					404: ProblemDetailsSchema,
+					422: ProblemDetailsSchema,
+				},
+			},
+		},
+		caseController.updateAnnotations.bind(caseController),
 	);
 };

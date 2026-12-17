@@ -1,4 +1,5 @@
 import { projectCoords } from '../projRegistry.js';
+import { DAMAGE_COLOR } from './annotationStyle.js';
 import { formatDmsCoordinate } from './scaleAndLayout.js';
 
 // Painel temporal: a mesma moldura da AOI em cada ano (quadros comparáveis lado a lado), com etiqueta
@@ -18,6 +19,8 @@ export interface TemporalPanelInput {
 	outlineColor?: string;
 	// "Ponto de referência" (círculo vermelho) em lon/lat SIRGAS 2000
 	refPoint?: [number, number];
+	// Anéis do dano ambiental; quando presentes, o perímetro da AOI é desenhado tracejado (limite do lote)
+	damageRings4674?: ReadonlyArray<ReadonlyArray<[number, number]>>;
 }
 
 const GEO_STEPS_DEG = [5, 10, 15, 30, 60, 120, 300, 600].map((s) => s / 3600);
@@ -41,7 +44,7 @@ export function renderTemporalPanelSvg(p: TemporalPanelInput): string {
 	const fs = Math.max(9, W * 0.042);
 	const halo = `paint-order="stroke" stroke="#000" stroke-opacity=".75" stroke-width="${(fs * 0.22).toFixed(1)}"`;
 
-	const path = p.aoiRings4674
+	const toPath = (rings: ReadonlyArray<ReadonlyArray<[number, number]>>) => rings
 		.map((ring) => {
 			const cmds = ring.map(([lon, lat], i) => {
 				const [e, n] = projectCoords('EPSG:4674', crs, lon, lat);
@@ -51,6 +54,12 @@ export function renderTemporalPanelSvg(p: TemporalPanelInput): string {
 			return `${cmds.join(' ')} Z`;
 		})
 		.join(' ');
+	const path = toPath(p.aoiRings4674);
+	const damagePath = p.damageRings4674 ? toPath(p.damageRings4674) : '';
+	const lotDash = damagePath ? ` stroke-dasharray="${(fs * 0.6).toFixed(1)} ${(fs * 0.35).toFixed(1)}"` : '';
+	const damageSvg = damagePath
+		? `<path data-role="damage" d="${damagePath}" fill="none" stroke="${DAMAGE_COLOR}" stroke-width="${(fs * 0.17).toFixed(1)}" stroke-linejoin="round"/>`
+		: '';
 
 	// Graticule geográfico: rótulos de longitude na borda inferior e de latitude na borda esquerda
 	const [lonBL, latBL] = projectCoords(crs, 'EPSG:4674', e0, n0);
@@ -119,7 +128,8 @@ export function renderTemporalPanelSvg(p: TemporalPanelInput): string {
 
 	return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${W} ${H}" style="font-family:'Liberation Sans',Arial,sans-serif;display:block;width:100%;height:100%">` +
 		`<image href="${p.jpegDataUri}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="none"/>` +
-		`<path d="${path}" fill="none" stroke="${p.outlineColor ?? '#FFD400'}" stroke-width="${(fs * 0.14).toFixed(1)}" stroke-linejoin="round"/>` +
+		`<path d="${path}" fill="none" stroke="${p.outlineColor ?? '#FFD400'}" stroke-width="${(fs * 0.14).toFixed(1)}" stroke-linejoin="round"${lotDash}/>` +
+		damageSvg +
 		refPointSvg +
 		ticks.join('') +
 		scaleSvg +

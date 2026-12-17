@@ -643,6 +643,63 @@ describe('Task API-04 - Gestão de Casos e Validação Espacial Zero Trust da AO
 		}
 	});
 
+	it('deve marcar dano e ponto de referência sobre o lote, com área oficial, e recusar o que não bate', async () => {
+		const auth = (token: string) => ({ authorization: `Bearer ${token}` });
+		const square = (lon: number, lat: number, size: number) => [
+			[[lon, lat], [lon + size, lat], [lon + size, lat + size], [lon, lat + size], [lon, lat]],
+		];
+		const created = await app.inject({
+			method: 'POST',
+			url: '/api/v1/cases',
+			headers: auth(analystToken),
+			payload: { title: 'Caso com dano marcado', aoiGeoJson: { type: 'Polygon', coordinates: square(-60.2, -12.7, 0.01) } },
+		});
+		expect(created.statusCode).toBe(201);
+		const caseId = created.json().id as string;
+		const url = `/api/v1/cases/${caseId}/annotations`;
+		const damage = {
+			type: 'MultiPolygon',
+			coordinates: [square(-60.198, -12.698, 0.002), square(-60.194, -12.694, 0.002)],
+		};
+		const put = (payload: object, token = analystToken) =>
+			app.inject({ method: 'PUT', url, headers: auth(token), payload });
+
+		const saved = await put({ damageGeoJson: damage, referencePoint: [-60.199, -12.699] });
+		expect(saved.statusCode).toBe(200);
+		// Dois quadrados de ~0,002° (~4,8 ha cada)
+		expect(saved.json().damageAreaHa).toBeGreaterThan(9);
+		expect(saved.json().damageAreaHa).toBeLessThan(10);
+		expect(saved.json().referencePoint).toEqual([-60.199, -12.699]);
+
+		const detail = await app.inject({ method: 'GET', url: `/api/v1/cases/${caseId}`, headers: auth(auditorToken) });
+		expect(detail.json().annotations).toEqual(saved.json());
+
+		expect((await put({ damageGeoJson: null, referencePoint: null }, auditorToken)).statusCode).toBe(403);
+
+		const rejected = [
+			{ damageGeoJson: { type: 'MultiPolygon', coordinates: [square(-60.1, -12.6, 0.002)] }, referencePoint: null },
+			{
+				damageGeoJson: { type: 'MultiPolygon', coordinates: [square(-60.198, -12.698, 0.004), square(-60.196, -12.696, 0.004)] },
+				referencePoint: null,
+			},
+			{ damageGeoJson: null, referencePoint: [-62.0, -10.0] },
+		];
+		for (const payload of rejected) {
+			expect((await put(payload)).statusCode).toBe(422);
+		}
+
+		const cleared = await put({ damageGeoJson: null, referencePoint: null });
+		expect(cleared.json()).toEqual({ damageGeoJson: null, damageAreaHa: null, referencePoint: null });
+
+		const client = new pg.Client({ connectionString: env.DATABASE_MIGRATOR_URL });
+		await client.connect();
+		try {
+			await client.query('DELETE FROM analysis_cases WHERE id = $1', [caseId]);
+		} finally {
+			await client.end();
+		}
+	});
+
 	it('deve permitir PATCH apenas em metadados textuais e garantir imutabilidade absoluta da AOI na API e no Banco', async () => {
 		const createRes = await app.inject({
 			method: 'POST',

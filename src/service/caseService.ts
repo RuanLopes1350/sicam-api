@@ -8,8 +8,10 @@ import type { AuthenticatedUser, RequestClientContext } from '../utils/helpers/r
 import { sanitizePlainText } from '../utils/helpers/sanitizer.js';
 import {
 	type AoiPolygonGeoJson,
+	CaseAnnotationsBodySchema,
 	CaseIdParamsSchema,
 	CreateCaseBodySchema,
+	type DamageGeoJson,
 	ListCasesQuerySchema,
 	UpdateCaseBodySchema,
 } from '../utils/validation/caseValidation.js';
@@ -121,6 +123,73 @@ function validateAoiPolygonStructure(aoi: AoiPolygonGeoJson): void {
 			);
 		}
 	}
+}
+
+const MAX_DAMAGE_POLYGONS = 20;
+// Folga para marcos fora do lote (porteira, sede vizinha); acima disso é quase certamente erro de digitação
+const MAX_REFERENCE_DISTANCE_M = 50_000;
+
+function annotationError(field: string, reason: string, message: string): DomainError {
+	return new DomainError('ERR_INVALID_GEOMETRY', message, {
+		invalidParams: [{ field, reason }],
+	});
+}
+
+function isInsideBrazil([lon, lat]: [number, number]): boolean {
+	return (
+		lon >= BRAZIL_BOUNDS.minLon &&
+		lon <= BRAZIL_BOUNDS.maxLon &&
+		lat >= BRAZIL_BOUNDS.minLat &&
+		lat <= BRAZIL_BOUNDS.maxLat
+	);
+}
+
+function validateDamageStructure(damage: DamageGeoJson): void {
+	const field = 'damageGeoJson.coordinates';
+	const parts = damage.coordinates;
+	if (parts.length === 0 || parts.length > MAX_DAMAGE_POLYGONS) {
+		throw annotationError(
+			field,
+			parts.length === 0 ? 'EMPTY_GEOMETRY' : 'TOO_MANY_POLYGONS',
+			`Informe de 1 a ${MAX_DAMAGE_POLYGONS} polígonos de dano (ou null para apagar).`,
+		);
+	}
+	let vertices = 0;
+	for (const [index, rings] of parts.entries()) {
+		const partField = `${field}[${index}]`;
+		if (rings.length !== 1) {
+			throw annotationError(partField, 'HOLES_NOT_ALLOWED', 'Cada polígono de dano deve ter um único anel, sem buracos.');
+		}
+		const ring = rings[0]!;
+		const first = ring[0];
+		const last = ring[ring.length - 1];
+		if (ring.length < 4 || first![0] !== last![0] || first![1] !== last![1]) {
+			throw annotationError(partField, 'RING_NOT_CLOSED', 'Cada polígono de dano precisa de ao menos 3 vértices e do anel fechado.');
+		}
+		if (!ring.every(isInsideBrazil)) {
+			throw annotationError(partField, 'OUTSIDE_BRAZIL_BOUNDS', 'Coordenadas do dano fora do território brasileiro (SIRGAS 2000).');
+		}
+		vertices += ring.length - 1;
+	}
+	if (vertices > env.MAX_AOI_VERTICES) {
+		throw annotationError(field, 'MAX_VERTICES_EXCEEDED', `O dano possui ${vertices} vértices; o limite é ${env.MAX_AOI_VERTICES}.`);
+	}
+}
+
+function formatAnnotations(row: {
+	damageGeoJson: DamageGeoJson | null;
+	damageAreaHa: string | null;
+	referenceLon: number | null;
+	referenceLat: number | null;
+}) {
+	return {
+		damageGeoJson: row.damageGeoJson,
+		damageAreaHa: row.damageAreaHa !== null ? Number(row.damageAreaHa) : null,
+		referencePoint:
+			row.referenceLon !== null && row.referenceLat !== null
+				? ([row.referenceLon, row.referenceLat] as [number, number])
+				: null,
+	};
 }
 
 function parseBboxParam(rawBbox: string): [number, number, number, number] {
@@ -520,6 +589,7 @@ class CaseService {
 				updatedAt: caseRow.updatedAt,
 			}),
 			responsible: formatResponsible(caseRow, viewer.role),
+			annotations: formatAnnotations(caseRow),
 			runs: runRows.map((run) => ({
 				id: run.id,
 				version: run.version,
@@ -537,6 +607,72 @@ class CaseService {
 				finishedAt: run.finishedAt ? run.finishedAt.toISOString() : null,
 			})),
 		};
+	}
+
+	// Dano ambiental e ponto de referência: ajustáveis (a AOI não é); cartas já emitidas não mudam
+	async updateCaseAnnotations(
+		rawParams: unknown,
+		rawBody: unknown,
+		actor: AuthenticatedUser,
+		ctx: RequestClientContext,
+	) {
+		const { caseId } = CaseIdParamsSchema.parse(rawParams);
+		const { damageGeoJson, referencePoint } = CaseAnnotationsBodySchema.parse(rawBody);
+
+		if (damageGeoJson) {
+			validateDamageStructure(damageGeoJson);
+		}
+		if (referencePoint && !isInsideBrazil(referencePoint)) {
+			throw annotationError('referencePoint', 'OUTSIDE_BRAZIL_BOUNDS', 'O ponto de referência está fora do território brasileiro.');
+		}
+
+		const damageString = damageGeoJson ? JSON.stringify(damageGeoJson) : null;
+		const evaluation = await caseRepository.evaluateAnnotations(caseId, damageString, referencePoint);
+		if (!evaluation) {
+			throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Caso de análise não encontrado.');
+		}
+		if (!evaluation.isValid) {
+			throw annotationError(
+				'damageGeoJson',
+				'INVALID_POSTGIS_TOPOLOGY',
+				`Geometria do dano inválida (polígonos cruzados ou sobrepostos): ${evaluation.validReason}.`,
+			);
+		}
+		if (evaluation.outsideParts.length > 0) {
+			throw annotationError(
+				`damageGeoJson.coordinates[${evaluation.outsideParts[0]}]`,
+				'OUTSIDE_AOI',
+				`O polígono de dano ${evaluation.outsideParts[0]! + 1} não toca o limite do lote.`,
+			);
+		}
+		if ((evaluation.referenceDistanceM ?? 0) > MAX_REFERENCE_DISTANCE_M) {
+			throw annotationError('referencePoint', 'TOO_FAR_FROM_AOI', 'O ponto de referência está a mais de 50 km do lote.');
+		}
+
+		const updated = await withTransaction(async (tx) => {
+			const result = await caseRepository.updateAnnotationsById(caseId, damageString, referencePoint, tx);
+			if (!result) {
+				throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Caso de análise não encontrado.');
+			}
+
+			await auditService.record(
+				{
+					actorUserId: actor.id,
+					action: 'case_updated',
+					entityType: 'analysis_case',
+					entityId: caseId,
+					ipAddress: ctx.ipAddress,
+					userAgent: ctx.userAgent,
+					correlationId: ctx.correlationId,
+					metadata: { fields: ['damageGeoJson', 'referencePoint'] },
+				},
+				tx,
+			);
+
+			return result;
+		});
+
+		return formatAnnotations(updated.caseRow);
 	}
 
 	async updateCaseMetadata(
