@@ -42,6 +42,8 @@ table.grid td.w { white-space: normal; }
 .sw { display: inline-block; width: 4mm; height: 2.6mm; vertical-align: middle; margin-right: 1.2mm; border: .25mm solid #0F172A; }
 .foot { position: absolute; left: 6mm; right: 6mm; bottom: 2.4mm; font-size: 2.3mm; color: #64748B; display: flex; justify-content: space-between; }
 .bar { height: 3.4mm; background: #1351B4; }
+.box.grow { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.box.grow svg { flex: 1 1 0; min-height: 0; width: 100%; }
 table.vtx { width: 100%; border-collapse: collapse; font-size: 2.5mm; }
 table.vtx td { padding: .25mm 0; white-space: nowrap; }
 table.vtx td:first-child { color: #475569; padding-right: 1.5mm; }
@@ -98,7 +100,7 @@ function chrome(common: SheetCommon, headline: string, sub: string, inner: strin
 const MAX_VERTICES_LISTED = 6;
 
 // Vértices do perímetro: graus/min/seg (como nas cartas-imagem de campo) + UTM, centroide ao final
-function verticesBox(common: SheetCommon, maxListed = MAX_VERTICES_LISTED): string {
+function verticesBox(common: SheetCommon, maxListed = MAX_VERTICES_LISTED, showUtm = true): string {
 	const { damage } = common;
 	const vs = damage ? damage.vertices : common.aoiVertices.map((v, i) => ({ ...v, label: `V${i + 1}` }));
 	if (vs.length === 0) return '';
@@ -106,7 +108,7 @@ function verticesBox(common: SheetCommon, maxListed = MAX_VERTICES_LISTED): stri
 	const rows = shown
 		.map(
 			(v) =>
-				`<tr><td>${v.label}</td><td>${escapeHtmlStrict(formatDmsPrecise(v.lat, 'lat'))}, ${escapeHtmlStrict(formatDmsPrecise(v.lon, 'lon'))}</td><td style="text-align:right;color:#475569">E ${Math.round(v.e)} · N ${Math.round(v.n)}</td></tr>`,
+				`<tr><td>${v.label}</td><td>${escapeHtmlStrict(formatDmsPrecise(v.lat, 'lat'))}, ${escapeHtmlStrict(formatDmsPrecise(v.lon, 'lon'))}</td>${showUtm ? `<td style="text-align:right;color:#475569">E ${Math.round(v.e)} · N ${Math.round(v.n)}</td>` : ''}</tr>`,
 		)
 		.join('');
 	const more = vs.length > shown.length ? `<div style="font-size:2.3mm;color:#64748B;margin-top:.6mm">+ ${vs.length - shown.length} vértices (lista completa no anexo).</div>` : '';
@@ -140,7 +142,7 @@ function infoBlocks(common: SheetCommon, rows: Array<[string, string]>, legendHt
 		.map(([k, v]) => `<tr><td>${escapeHtmlStrict(k)}</td><td>${escapeHtmlStrict(v)}</td></tr>`)
 		.join('');
 	return `<div class="col-info">
-		<div class="box"><h4>Localização no estado</h4>${common.insetSvg}</div>
+		<div class="box grow"><h4>Localização no estado</h4>${common.insetSvg}</div>
 		<div class="box"><h4>Dados de verificação</h4><table class="kv">
 			<tr><td>Município / UF</td><td>${escapeHtmlStrict(common.municipality ?? '-')} / ${escapeHtmlStrict(common.uf ?? '-')}</td></tr>
 			<tr><td>Centro da AOI</td><td>${formatDmsCoordinate(lat, 'lat')} · ${formatDmsCoordinate(lon, 'lon')}</td></tr>
@@ -375,13 +377,13 @@ export function buildMainSheet(common: SheetCommon, d: MainSheetData): string {
 					${
 						common.damage
 							? `<span><i class="sw" style="background:#fff;border:.5mm solid ${DAMAGE_COLOR}"></i>Dano ambiental de ${formatAreaPtBr(common.damage.areaHa, 4)} hectares</span>
-					<span><i class="sw" style="background:#fff;border:.45mm dashed #E11D48"></i>${LOT_LEGEND_LABEL}: ${formatAreaPtBr(common.aoiAreaHa, 4)} ha</span>`
+					<span><i class="sw" style="background:#fff;border:.45mm dashed ${LOT_COLOR}"></i>${LOT_LEGEND_LABEL}: ${formatAreaPtBr(common.aoiAreaHa, 4)} ha</span>`
 							: `<span><i class="sw" style="background:#fff;border:.5mm solid #E11D48"></i>Área de análise (AOI): ${formatAreaPtBr(common.aoiAreaHa, 4)} ha</span>`
 					}
 					<span><i class="sw" style="background:#B45309"></i>Vias (croqui): principais · secundárias · locais</span>
 					<span><i class="sw" style="background:#E8EEF9"></i>Limites municipais (mapa do estado)</span></div></div>
 				<div class="box"><h4>Resultado da análise</h4><table class="kv">${kv}</table></div>
-				${verticesBox(common, 4)}
+				${verticesBox(common, 12, false)}
 				${elaborationBox(common)}
 				${responsibleBox(common)}
 			</div>

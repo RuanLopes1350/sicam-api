@@ -1,5 +1,5 @@
 import { projectCoords } from '../projRegistry.js';
-import { DAMAGE_COLOR } from './annotationStyle.js';
+import { DAMAGE_COLOR, LOT_COLOR } from './annotationStyle.js';
 import { formatDmsCoordinate } from './scaleAndLayout.js';
 
 // Painel temporal: a mesma moldura da AOI em cada ano (quadros comparáveis lado a lado), com etiqueta
@@ -19,7 +19,7 @@ export interface TemporalPanelInput {
 	outlineColor?: string;
 	// "Ponto de referência" (círculo vermelho) em lon/lat SIRGAS 2000
 	refPoint?: [number, number];
-	// Anéis do dano ambiental; quando presentes, o perímetro da AOI é desenhado tracejado (limite do lote)
+	// Anéis do dano ambiental; quando presentes, o perímetro da AOI vira o limite do lote (azul tracejado)
 	damageRings4674?: ReadonlyArray<ReadonlyArray<[number, number]>>;
 }
 
@@ -128,7 +128,7 @@ export function renderTemporalPanelSvg(p: TemporalPanelInput): string {
 
 	return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${W} ${H}" style="font-family:'Liberation Sans',Arial,sans-serif;display:block;width:100%;height:100%">` +
 		`<image href="${p.jpegDataUri}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="none"/>` +
-		`<path d="${path}" fill="none" stroke="${p.outlineColor ?? '#FFD400'}" stroke-width="${(fs * 0.14).toFixed(1)}" stroke-linejoin="round"${lotDash}/>` +
+		`<path d="${path}" fill="none" stroke="${damagePath ? LOT_COLOR : (p.outlineColor ?? '#FFD400')}" stroke-width="${(fs * 0.14).toFixed(1)}" stroke-linejoin="round"${lotDash}/>` +
 		damageSvg +
 		refPointSvg +
 		ticks.join('') +
