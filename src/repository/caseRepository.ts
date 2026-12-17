@@ -38,7 +38,19 @@ export interface CreateCasePersistInput {
 	aoiPerimeterM: string;
 	utmSrid: number;
 	createdBy: string;
+	responsibleName: string | null;
+	responsibleDocument: string | null;
+	responsibleMunicipality: string | null;
 }
+
+export type CaseMetadataPatch = Partial<{
+	title: string;
+	externalRef: string | null;
+	description: string | null;
+	responsibleName: string | null;
+	responsibleDocument: string | null;
+	responsibleMunicipality: string | null;
+}>;
 
 export interface ListCasesDbFilter {
 	q?: string;
@@ -222,6 +234,9 @@ class CaseRepository {
 					aoiPerimeterM: input.aoiPerimeterM,
 					utmSrid: input.utmSrid,
 					createdBy: input.createdBy,
+					responsibleName: input.responsibleName,
+					responsibleDocument: input.responsibleDocument,
+					responsibleMunicipality: input.responsibleMunicipality,
 				})
 				.returning({
 					id: analysisCases.id,
@@ -240,6 +255,9 @@ class CaseRepository {
 					createdBy: analysisCases.createdBy,
 					createdAt: analysisCases.createdAt,
 					updatedAt: analysisCases.updatedAt,
+					responsibleName: analysisCases.responsibleName,
+					responsibleDocument: analysisCases.responsibleDocument,
+					responsibleMunicipality: analysisCases.responsibleMunicipality,
 				});
 
 			if (!inserted) {
@@ -273,6 +291,9 @@ class CaseRepository {
 					creatorRegistrationCode: users.registrationCode,
 					createdAt: analysisCases.createdAt,
 					updatedAt: analysisCases.updatedAt,
+					responsibleName: analysisCases.responsibleName,
+					responsibleDocument: analysisCases.responsibleDocument,
+					responsibleMunicipality: analysisCases.responsibleMunicipality,
 				})
 				.from(analysisCases)
 				.innerJoin(users, eq(analysisCases.createdBy, users.id))
@@ -443,7 +464,7 @@ class CaseRepository {
 
 	async updateMetadataById(
 		caseId: string,
-		patch: Partial<{ title: string; externalRef: string | null; description: string | null }>,
+		patch: CaseMetadataPatch,
 		db: DbExecutor = getDb(),
 	) {
 		try {

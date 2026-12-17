@@ -4411,6 +4411,27 @@
                       "coordinates"
                     ],
                     "additionalProperties": false
+                  },
+                  "responsibleName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 200
+                  },
+                  "responsibleDocument": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 20
+                  },
+                  "responsibleMunicipality": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 100
                   }
                 },
                 "required": [
@@ -4594,6 +4615,35 @@
                     "updatedAt": {
                       "type": "string",
                       "format": "date-time"
+                    },
+                    "responsible": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "document": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "municipality": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "document",
+                        "municipality"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -4611,7 +4661,8 @@
                     "aoiGeoJson",
                     "createdBy",
                     "createdAt",
-                    "updatedAt"
+                    "updatedAt",
+                    "responsible"
                   ],
                   "additionalProperties": false
                 }
@@ -5596,6 +5647,35 @@
                       "type": "string",
                       "format": "date-time"
                     },
+                    "responsible": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "document": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "municipality": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "document",
+                        "municipality"
+                      ],
+                      "additionalProperties": false
+                    },
                     "runs": {
                       "type": "array",
                       "items": {
@@ -5710,6 +5790,7 @@
                     "createdBy",
                     "createdAt",
                     "updatedAt",
+                    "responsible",
                     "runs"
                   ],
                   "additionalProperties": false
@@ -5954,6 +6035,27 @@
                       "null"
                     ],
                     "maxLength": 2000
+                  },
+                  "responsibleName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 200
+                  },
+                  "responsibleDocument": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 20
+                  },
+                  "responsibleMunicipality": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 100
                   }
                 },
                 "additionalProperties": false
@@ -6144,6 +6246,35 @@
                     "updatedAt": {
                       "type": "string",
                       "format": "date-time"
+                    },
+                    "responsible": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "document": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "municipality": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "document",
+                        "municipality"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -6161,7 +6292,8 @@
                     "aoiGeoJson",
                     "createdBy",
                     "createdAt",
-                    "updatedAt"
+                    "updatedAt",
+                    "responsible"
                   ],
                   "additionalProperties": false
                 }
@@ -16546,6 +16678,7 @@
                 "user_deactivated",
                 "ibge_state_imported",
                 "case_created",
+                "case_updated",
                 "run_created",
                 "run_completed",
                 "run_failed",
@@ -16666,6 +16799,7 @@
                               "user_deactivated",
                               "ibge_state_imported",
                               "case_created",
+                              "case_updated",
                               "run_created",
                               "run_completed",
                               "run_failed",

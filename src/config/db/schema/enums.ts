@@ -47,6 +47,7 @@ export const auditActionEnum = pgEnum('audit_action', [
 	'user_deactivated',
 	'ibge_state_imported',
 	'case_created',
+	'case_updated',
 	'run_created',
 	'run_completed',
 	'run_failed',

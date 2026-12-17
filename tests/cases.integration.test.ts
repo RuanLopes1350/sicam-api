@@ -576,6 +576,73 @@ describe('Task API-04 - Gestão de Casos e Validação Espacial Zero Trust da AO
 		}
 	});
 
+	it('deve gravar, editar e proteger a identificação do responsável', async () => {
+		const auth = (token: string) => ({ authorization: `Bearer ${token}` });
+		const payload = {
+			title: 'Caso com responsável fictício',
+			aoiGeoJson: {
+				type: 'Polygon',
+				coordinates: [[[-60.2, -12.7], [-60.19, -12.7], [-60.19, -12.69], [-60.2, -12.69], [-60.2, -12.7]]],
+			},
+		};
+
+		const invalid = await app.inject({
+			method: 'POST',
+			url: '/api/v1/cases',
+			headers: auth(analystToken),
+			payload: { ...payload, responsibleDocument: '529.982.247-24' },
+		});
+		expect(invalid.statusCode).toBe(400);
+
+		const created = await app.inject({
+			method: 'POST',
+			url: '/api/v1/cases',
+			headers: auth(analystToken),
+			payload: { ...payload, responsibleName: 'Fulano de Teste', responsibleDocument: '52998224725' },
+		});
+		expect(created.statusCode).toBe(201);
+		const caseId = created.json().id as string;
+		expect(created.json().responsible).toEqual({
+			name: 'Fulano de Teste',
+			document: '529.982.247-25',
+			municipality: null,
+		});
+
+		const asAuditor = await app.inject({ method: 'GET', url: `/api/v1/cases/${caseId}`, headers: auth(auditorToken) });
+		expect(asAuditor.json().responsible.document).toBe('***.982.247-**');
+
+		const patched = await app.inject({
+			method: 'PATCH',
+			url: `/api/v1/cases/${caseId}`,
+			headers: auth(analystToken),
+			payload: { responsibleDocument: '', responsibleMunicipality: 'Vilhena' },
+		});
+		expect(patched.statusCode).toBe(200);
+		expect(patched.json().responsible).toEqual({
+			name: 'Fulano de Teste',
+			document: null,
+			municipality: 'Vilhena',
+		});
+
+		const list = await app.inject({ method: 'GET', url: '/api/v1/cases?limit=100', headers: auth(analystToken) });
+		expect(list.statusCode).toBe(200);
+		expect(list.body).not.toContain('Fulano de Teste');
+
+		const client = new pg.Client({ connectionString: env.DATABASE_MIGRATOR_URL });
+		await client.connect();
+		try {
+			const audit = await client.query(
+				"SELECT metadata FROM audit_logs WHERE action = 'case_updated' AND entity_id = $1",
+				[caseId],
+			);
+			expect(audit.rows).toHaveLength(1);
+			expect(audit.rows[0].metadata).toEqual({ fields: ['responsibleDocument', 'responsibleMunicipality'] });
+			await client.query('DELETE FROM analysis_cases WHERE id = $1', [caseId]);
+		} finally {
+			await client.end();
+		}
+	});
+
 	it('deve permitir PATCH apenas em metadados textuais e garantir imutabilidade absoluta da AOI na API e no Banco', async () => {
 		const createRes = await app.inject({
 			method: 'POST',
