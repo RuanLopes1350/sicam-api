@@ -42,6 +42,10 @@ export interface CartographyRunBundle {
 	aoiBoundsUtm: [number, number, number, number];
 	aoiCenterLonLat: [number, number];
 	aoiCenterUtm: [number, number];
+	// Centroide geométrico (o "centro" acima é um ponto garantidamente interno, usado nos encartes)
+	aoiCentroidLonLat: [number, number];
+	aoiCentroidUtm: [number, number];
+	responsible: { name: string | null; document: string | null; municipality: string | null };
 	t0Provider: StacProvider;
 	t0Collection: string;
 	t0ItemIds: string[];
@@ -133,6 +137,13 @@ export class CartographyRepository {
 					aoiCenterLat: sql<number>`ST_Y(ST_PointOnSurface(${analysisCases.aoiGeom}))::float8`,
 					aoiCenterUtmE: sql<number>`ST_X(ST_Transform(ST_PointOnSurface(${analysisCases.aoiGeom}), ${analysisCases.utmSrid}))::float8`,
 					aoiCenterUtmN: sql<number>`ST_Y(ST_Transform(ST_PointOnSurface(${analysisCases.aoiGeom}), ${analysisCases.utmSrid}))::float8`,
+					aoiCentroidLon: sql<number>`ST_X(ST_Centroid(${analysisCases.aoiGeom}))::float8`,
+					aoiCentroidLat: sql<number>`ST_Y(ST_Centroid(${analysisCases.aoiGeom}))::float8`,
+					aoiCentroidUtmE: sql<number>`ST_X(ST_Transform(ST_Centroid(${analysisCases.aoiGeom}), ${analysisCases.utmSrid}))::float8`,
+					aoiCentroidUtmN: sql<number>`ST_Y(ST_Transform(ST_Centroid(${analysisCases.aoiGeom}), ${analysisCases.utmSrid}))::float8`,
+					responsibleName: analysisCases.responsibleName,
+					responsibleDocument: analysisCases.responsibleDocument,
+					responsibleMunicipality: analysisCases.responsibleMunicipality,
 					t0Provider: analysisRuns.t0Provider,
 					t0Collection: analysisRuns.t0Collection,
 					t0ItemIds: analysisRuns.t0ItemIds,
@@ -249,6 +260,13 @@ export class CartographyRepository {
 				],
 				aoiCenterLonLat: [runHeader.aoiCenterLon, runHeader.aoiCenterLat],
 				aoiCenterUtm: [runHeader.aoiCenterUtmE, runHeader.aoiCenterUtmN],
+				aoiCentroidLonLat: [runHeader.aoiCentroidLon, runHeader.aoiCentroidLat],
+				aoiCentroidUtm: [runHeader.aoiCentroidUtmE, runHeader.aoiCentroidUtmN],
+				responsible: {
+					name: runHeader.responsibleName,
+					document: runHeader.responsibleDocument,
+					municipality: runHeader.responsibleMunicipality,
+				},
 				t0Provider: runHeader.t0Provider,
 				t0Collection: runHeader.t0Collection,
 				t0ItemIds: runHeader.t0ItemIds,

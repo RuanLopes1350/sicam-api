@@ -553,6 +553,10 @@ describe('Task API-09 - Motor Cartográfico A4/A3 (300 DPI) no Playwright Offlin
 		expect(Math.abs(a4BoxPt![0] - (297 * 72) / 25.4)).toBeLessThan(2.0);
 		expect(Math.abs(a4BoxPt![1] - (210 * 72) / 25.4)).toBeLessThan(2.0);
 
+		// Folha principal + uma página de anexo, e PNG apenas da folha principal
+		expect(a4Result.pdfBuffer.toString('latin1').match(/\/Type \/Page\b/g)).toHaveLength(2);
+		expect(a4Result.pngBuffer.readUInt32BE(20)).toBeLessThan(a4Result.pngBuffer.readUInt32BE(16));
+
 		// Execução inexistente lança ERR_RESOURCE_NOT_FOUND
 		await expect(
 			renderRunCartographicPlatePdf({

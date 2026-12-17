@@ -126,7 +126,8 @@ export async function renderHtmlToCartographicPdf(
 
 		const rawPng = await page.screenshot({
 			type: 'png',
-			fullPage: true,
+			// Só a primeira folha (o viewport tem o tamanho dela); os anexos ficam no PDF
+			fullPage: false,
 		});
 
 		const pdfBuffer = Buffer.isBuffer(rawPdf) ? rawPdf : Buffer.from(rawPdf);

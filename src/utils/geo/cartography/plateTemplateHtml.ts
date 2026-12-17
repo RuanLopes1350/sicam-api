@@ -1,4 +1,5 @@
 import { type BrandInfo, brandHeaderHtml } from './brand.js';
+import { ANNEX_CSS, buildPlateAnnexPages } from './plateAnnex.js';
 import QRCode from 'qrcode';
 import type { PaperFormat, StacProvider } from '../../../config/db/schema/enums.js';
 import type { CartographyRunBundle } from '../../../repository/cartographyRepository.js';
@@ -120,8 +121,8 @@ export async function buildCartographicPlateHtml(
 				? `${bundle.primaryMunicipalityName}/${bundle.stateUf}`
 				: 'Território SIRGAS 2000 (sem malha IBGE local)';
 
-	const centerDmsLat = formatDmsCoordinate(bundle.aoiCenterLonLat[1], 'lat');
-	const centerDmsLon = formatDmsCoordinate(bundle.aoiCenterLonLat[0], 'lon');
+	const centerDmsLat = formatDmsCoordinate(bundle.aoiCentroidLonLat[1], 'lat');
+	const centerDmsLon = formatDmsCoordinate(bundle.aoiCentroidLonLat[0], 'lon');
 	const utmZoneLabel =
 		bundle.utmSrid >= 31977
 			? `${bundle.utmSrid - 31960}S`
@@ -160,19 +161,18 @@ export async function buildCartographicPlateHtml(
     }
     html, body {
       width: ${layout.sheetWidthMm}mm;
-      height: ${layout.sheetHeightMm}mm;
       background: #FFFFFF;
       color: #0F172A;
       font-family: 'Liberation Sans', 'DejaVu Sans', sans-serif;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
-      overflow: hidden;
     }
     .sheet {
       width: ${layout.sheetWidthMm}mm;
       height: ${layout.sheetHeightMm}mm;
       padding: ${layout.pageMarginMm}mm;
       background: #FFFFFF;
+      overflow: hidden;
     }
     .frame {
       width: ${layout.frameWidthMm}mm;
@@ -462,6 +462,7 @@ export async function buildCartographicPlateHtml(
       max-height: ${isA3 ? '11mm' : '7.5mm'};
       overflow: hidden;
     }
+${ANNEX_CSS}
   </style>
 </head>
 <body>
@@ -526,8 +527,8 @@ export async function buildCartographicPlateHtml(
           <div class="block-title">Localização Regional (IBGE)</div>
           <div class="inset-container">${ibgeInsetSvg}</div>
           <div class="inset-coords">
-            <div>Centro AOI (SIRGAS 2000): ${centerDmsLat}, ${centerDmsLon}</div>
-            <div>UTM Fuso ${utmZoneLabel}: ${formatUtmMetersLabel(bundle.aoiCenterUtm[0], 'E')} / ${formatUtmMetersLabel(bundle.aoiCenterUtm[1], 'N')}</div>
+            <div>Centroide (SIRGAS 2000): ${centerDmsLat}, ${centerDmsLon}</div>
+            <div>UTM Fuso ${utmZoneLabel}: ${formatUtmMetersLabel(bundle.aoiCentroidUtm[0], 'E')} / ${formatUtmMetersLabel(bundle.aoiCentroidUtm[1], 'N')}</div>
           </div>
         </div>
 
@@ -612,6 +613,7 @@ export async function buildCartographicPlateHtml(
       </footer>
     </div>
   </div>
+  ${buildPlateAnnexPages({ bundle, paperFormat, fingerprint: datasetFingerprintSha256 })}
 </body>
 </html>`;
 }
