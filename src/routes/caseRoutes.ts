@@ -5,7 +5,7 @@ import { ProblemDetailsSchema } from '../utils/helpers/problemDetails.js';
 import {
 	CaseDetailResponseSchema,
 	CaseIdParamsSchema,
-	CaseRecordSchema,
+	CaseWithResponsibleSchema,
 	CreateCaseBodySchema,
 	ListCasesQuerySchema,
 	ListCasesResponseSchema,
@@ -24,7 +24,7 @@ export const caseRoutes: FastifyPluginAsyncZod = async (app) => {
 					'Cria Caso de Análise validando topologia, cobertura IBGE e área oficial em SIRGAS 2000 UTM',
 				body: CreateCaseBodySchema,
 				response: {
-					201: CaseRecordSchema,
+					201: CaseWithResponsibleSchema,
 					400: ProblemDetailsSchema,
 					401: ProblemDetailsSchema,
 					403: ProblemDetailsSchema,
@@ -85,7 +85,7 @@ export const caseRoutes: FastifyPluginAsyncZod = async (app) => {
 				params: CaseIdParamsSchema,
 				body: UpdateCaseBodySchema,
 				response: {
-					200: CaseRecordSchema,
+					200: CaseWithResponsibleSchema,
 					400: ProblemDetailsSchema,
 					401: ProblemDetailsSchema,
 					403: ProblemDetailsSchema,

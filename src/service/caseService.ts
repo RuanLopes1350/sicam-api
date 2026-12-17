@@ -1,7 +1,7 @@
 import { withTransaction } from '../config/dbConfig.js';
 import type { IntersectedMunicipalityInfo } from '../config/db/schema/cases.js';
 import { env } from '../config/env.js';
-import caseRepository from '../repository/caseRepository.js';
+import caseRepository, { type CaseMetadataPatch } from '../repository/caseRepository.js';
 import { createCanonicalGrid } from '../utils/geo/core/canonicalGrid.js';
 import { DomainError } from '../utils/helpers/domainError.js';
 import type { AuthenticatedUser, RequestClientContext } from '../utils/helpers/requestGuard.js';
@@ -13,6 +13,7 @@ import {
 	ListCasesQuerySchema,
 	UpdateCaseBodySchema,
 } from '../utils/validation/caseValidation.js';
+import { maskDocument, normalizeCpfCnpj } from '../utils/validation/documentValidation.js';
 import auditService from './auditService.js';
 
 // Bounding box de sanidade do território nacional brasileiro (incluindo ilhas oceânicas e extremos)
@@ -210,6 +211,32 @@ function formatCaseRecord(params: {
 	};
 }
 
+function cleanOptionalText(value: string | null | undefined): string | null {
+	const clean = value ? sanitizePlainText(value) : '';
+	return clean || null;
+}
+
+function cleanDocument(value: string | null | undefined): string | null {
+	return value ? normalizeCpfCnpj(value) : null;
+}
+
+// O CPF completo é exibido só a quem edita o caso (analista); os demais perfis o veem mascarado.
+function formatResponsible(
+	row: {
+		responsibleName: string | null;
+		responsibleDocument: string | null;
+		responsibleMunicipality: string | null;
+	},
+	viewerRole: AuthenticatedUser['role'],
+) {
+	const document = row.responsibleDocument;
+	return {
+		name: row.responsibleName,
+		document: document && viewerRole !== 'analyst' ? maskDocument(document) : document,
+		municipality: row.responsibleMunicipality,
+	};
+}
+
 class CaseService {
 	// Pipeline completo Zero Trust para criação de caso e validação geodésica SIRGAS 2000 (RF-05, RF-08, RN-01, RN-06)
 	async createCase(
@@ -361,6 +388,9 @@ class CaseService {
 					aoiPerimeterM: geoEval.perimeterM!.toFixed(2),
 					utmSrid: geoEval.utmSrid!,
 					createdBy: actor.id,
+					responsibleName: cleanOptionalText(input.responsibleName),
+					responsibleDocument: cleanDocument(input.responsibleDocument),
+					responsibleMunicipality: cleanOptionalText(input.responsibleMunicipality),
 				},
 				tx,
 			);
@@ -388,14 +418,17 @@ class CaseService {
 			return row;
 		});
 
-		return formatCaseRecord({
-			...created,
-			creator: {
-				id: actor.id,
-				fullName: actor.fullName,
-				registrationCode: actor.registrationCode,
-			},
-		});
+		return {
+			...formatCaseRecord({
+				...created,
+				creator: {
+					id: actor.id,
+					fullName: actor.fullName,
+					registrationCode: actor.registrationCode,
+				},
+			}),
+			responsible: formatResponsible(created, actor.role),
+		};
 	}
 
 	async listCases(rawQuery: unknown) {
@@ -453,7 +486,7 @@ class CaseService {
 		};
 	}
 
-	async getCaseById(rawParams: unknown) {
+	async getCaseById(rawParams: unknown, viewer: AuthenticatedUser) {
 		const { caseId } = CaseIdParamsSchema.parse(rawParams);
 		const found = await caseRepository.findByIdWithRuns(caseId);
 
@@ -486,6 +519,7 @@ class CaseService {
 				createdAt: caseRow.createdAt,
 				updatedAt: caseRow.updatedAt,
 			}),
+			responsible: formatResponsible(caseRow, viewer.role),
 			runs: runRows.map((run) => ({
 				id: run.id,
 				version: run.version,
@@ -505,15 +539,16 @@ class CaseService {
 		};
 	}
 
-	async updateCaseMetadata(rawParams: unknown, rawBody: unknown) {
+	async updateCaseMetadata(
+		rawParams: unknown,
+		rawBody: unknown,
+		actor: AuthenticatedUser,
+		ctx: RequestClientContext,
+	) {
 		const { caseId } = CaseIdParamsSchema.parse(rawParams);
 		const input = UpdateCaseBodySchema.parse(rawBody);
 
-		const patch: Partial<{
-			title: string;
-			externalRef: string | null;
-			description: string | null;
-		}> = {};
+		const patch: CaseMetadataPatch = {};
 
 		if (input.title !== undefined) {
 			patch.title = sanitizePlainText(input.title);
@@ -525,13 +560,43 @@ class CaseService {
 			patch.description = input.description !== null ? sanitizePlainText(input.description) : null;
 		}
 
-		const updated = await caseRepository.updateMetadataById(caseId, patch);
-		if (!updated) {
-			throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Caso de análise não encontrado.');
+		if (input.responsibleName !== undefined) {
+			patch.responsibleName = cleanOptionalText(input.responsibleName);
+		}
+		if (input.responsibleDocument !== undefined) {
+			patch.responsibleDocument = cleanDocument(input.responsibleDocument);
+		}
+		if (input.responsibleMunicipality !== undefined) {
+			patch.responsibleMunicipality = cleanOptionalText(input.responsibleMunicipality);
 		}
 
+		const updated = await withTransaction(async (tx) => {
+			const result = await caseRepository.updateMetadataById(caseId, patch, tx);
+			if (!result) {
+				throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Caso de análise não encontrado.');
+			}
+
+			await auditService.record(
+				{
+					actorUserId: actor.id,
+					action: 'case_updated',
+					entityType: 'analysis_case',
+					entityId: caseId,
+					ipAddress: ctx.ipAddress,
+					userAgent: ctx.userAgent,
+					correlationId: ctx.correlationId,
+					// Só os nomes dos campos: os valores podem ser dados pessoais
+					metadata: { fields: Object.keys(patch) },
+				},
+				tx,
+			);
+
+			return result;
+		});
+
 		const { caseRow } = updated;
-		return formatCaseRecord({
+		return {
+			...formatCaseRecord({
 			id: caseRow.id,
 			protocolCode: caseRow.protocolCode,
 			externalRef: caseRow.externalRef,
@@ -552,7 +617,9 @@ class CaseService {
 			},
 			createdAt: caseRow.createdAt,
 			updatedAt: caseRow.updatedAt,
-		});
+			}),
+			responsible: formatResponsible(caseRow, actor.role),
+		};
 	}
 }
 

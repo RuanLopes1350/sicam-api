@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { runStatusEnum } from '../../config/db/schema/enums.js';
+import { normalizeCpfCnpj } from './documentValidation.js';
 
 export const GeoJsonPointTupleSchema = z.tuple([z.number().finite(), z.number().finite()]);
 
@@ -10,12 +11,32 @@ export const AoiPolygonGeoJsonSchema = z
 	})
 	.strict();
 
+// Identificação do responsável: opcional. Vazio ou null deixa o campo em branco na carta.
+const optionalText = (max: number) => z.string().trim().max(max).nullable().optional();
+
+const responsibleDocumentSchema = z
+	.string()
+	.trim()
+	.max(20)
+	.refine((value) => value === '' || normalizeCpfCnpj(value) !== null, {
+		message: 'CPF ou CNPJ inválido.',
+	})
+	.nullable()
+	.optional();
+
+const responsibleFields = {
+	responsibleName: optionalText(200),
+	responsibleDocument: responsibleDocumentSchema,
+	responsibleMunicipality: optionalText(100),
+};
+
 export const CreateCaseBodySchema = z
 	.object({
 		title: z.string().trim().min(3).max(200),
 		externalRef: z.string().trim().min(1).max(100).nullable().optional(),
 		description: z.string().trim().max(2000).nullable().optional(),
 		aoiGeoJson: AoiPolygonGeoJsonSchema,
+		...responsibleFields,
 	})
 	.strict();
 
@@ -31,10 +52,11 @@ export const UpdateCaseBodySchema = z
 		title: z.string().trim().min(3).max(200).optional(),
 		externalRef: z.string().trim().min(1).max(100).nullable().optional(),
 		description: z.string().trim().max(2000).nullable().optional(),
+		...responsibleFields,
 	})
 	.strict()
 	.refine((obj) => Object.keys(obj).length > 0, {
-		message: 'Informe ao menos um campo textual para atualização (title, externalRef ou description).',
+		message: 'Informe ao menos um campo textual para atualização.',
 	});
 
 export const ListCasesQuerySchema = z
@@ -107,6 +129,19 @@ export const CaseRecordSchema = z
 	})
 	.strict();
 
+export const CaseResponsibleSchema = z
+	.object({
+		name: z.string().nullable(),
+		document: z.string().nullable(),
+		municipality: z.string().nullable(),
+	})
+	.strict();
+
+// Criação, edição e detalhe trazem o responsável; a listagem não expõe dados pessoais.
+export const CaseWithResponsibleSchema = CaseRecordSchema.extend({
+	responsible: CaseResponsibleSchema,
+}).strict();
+
 export const CaseListItemSchema = CaseRecordSchema.extend({
 	runsCount: z.number().int(),
 	latestRunStatus: z.enum(runStatusEnum.enumValues).nullable(),
@@ -145,7 +180,7 @@ export const CaseRunSummarySchema = z
 	})
 	.strict();
 
-export const CaseDetailResponseSchema = CaseRecordSchema.extend({
+export const CaseDetailResponseSchema = CaseWithResponsibleSchema.extend({
 	runs: z.array(CaseRunSummarySchema),
 }).strict();
 
