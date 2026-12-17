@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
+import { paginateVertices } from '../src/utils/geo/cartography/plateAnnex.js';
 import type { CartographyRunBundle } from '../src/repository/cartographyRepository.js';
 import { ANALYSIS_PRESETS } from '../src/config/presets.js';
 import {
@@ -388,6 +389,9 @@ describe('Task API-09 - Motor Cartográfico A4/A3 (300 DPI) - Testes Unitários'
 				aoiBoundsUtm: [804000, 8594000, 805000, 8595000],
 				aoiCenterLonLat: [-60.2, -12.7],
 				aoiCenterUtm: [804500, 8594500],
+				aoiCentroidLonLat: [-60.2, -12.7],
+				aoiCentroidUtm: [804500, 8594500],
+				responsible: { name: 'Fulano <b>de Teste</b>', document: '529.982.247-25', municipality: null },
 				t0Provider: 'aws_earth_search',
 				t0Collection: 'sentinel-2-l2a',
 				t0ItemIds: ['S2A_T0'],
@@ -459,6 +463,15 @@ describe('Task API-09 - Motor Cartográfico A4/A3 (300 DPI) - Testes Unitários'
 			expect(html).toContain('AVISO RN-04: VISIBILIDADE COMPROMETIDA');
 			expect(html).toContain('AVISO RF-14: DIFERENÇA SAZONAL');
 			expect(html).toContain('<svg'); // QR Code local embarcado
+			// Anexo: identificação escapada, campo vazio em branco e os 4 vértices do quadrado
+			expect(html).toContain('ANEXO - IDENTIFICAÇÃO E VÉRTICES');
+			expect(html).toContain('Fulano &lt;b&gt;de Teste&lt;/b&gt;');
+			expect(html).toContain('529.982.247-25');
+			expect(html).toContain('<span class="annex-blank">');
+			expect(html).toContain('<td>V4</td>');
+			expect(html).not.toContain('<td>V5</td>');
+			expect(paginateVertices(56, 'A4')).toEqual([[0, 56]]);
+			expect(paginateVertices(130, 'A4')).toEqual([[0, 56], [56, 128], [128, 130]]);
 		});
 	});
 
