@@ -6,7 +6,7 @@ import { safeExternalFetch, type SafeFetchOptions } from '../helpers/antiSsrfHtt
 import { DomainError } from '../helpers/domainError.js';
 import { estimateCloudPct, NO_DATA_RGB } from './cbersFusion.js';
 import { projectCoords } from './projRegistry.js';
-import { AntiSsrfGeoTiffClient } from './sclAnalyzer.js';
+import { CBERS_RETRY_OPTIONS, LimitedGeoTiffClient } from './cbersHttp.js';
 
 export const CBERS_STAC_URL = 'https://data.inpe.br/bdc/stac/v1';
 export const CBERS_COLLECTION = 'CB4A-WPM-PCA-FUSED-1';
@@ -182,7 +182,7 @@ export async function readCbersFrame(
 	request: CbersFrameRequest,
 	safeFetchOptions?: SafeFetchOptions,
 ): Promise<CbersFrame> {
-	const client = new AntiSsrfGeoTiffClient(scene.imageHref, cbersFetchOptions(safeFetchOptions));
+	const client = new LimitedGeoTiffClient(scene.imageHref, cbersFetchOptions({ ...CBERS_RETRY_OPTIONS, ...safeFetchOptions }));
 	const tiff = await fromCustomClient(client, { maxRanges: 0, allowFullFile: false });
 	const targetPixelM = (request.bboxUtm[2] - request.bboxUtm[0]) / request.widthPx;
 	const geo = await openBestLevel(tiff, targetPixelM);

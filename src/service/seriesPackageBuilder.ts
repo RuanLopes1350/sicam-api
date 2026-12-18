@@ -3,6 +3,7 @@
 // Este arquivo só conduz a receita; cada passo vive em src/service/seriesPackage/.
 import { env } from '../config/env.js';
 import { logger } from '../config/loggerConfig.js';
+import { DomainError } from '../utils/helpers/domainError.js';
 import { buildDeterministicZipBuffer } from '../utils/geo/cartography/manifestAndZipBuilder.js';
 import { renderSheetsToPdfAndPngs } from '../utils/geo/cartography/pdfRenderer.js';
 import { buildPlateAnnexPages } from '../utils/geo/cartography/plateAnnex.js';
@@ -62,6 +63,16 @@ function startPeakMemorySampler() {
 	};
 }
 
+// Âncoras Landsat (30 m) não são mostradas quando só imagem de 2 m pode aparecer; o aviso diz isso e onde ver o resultado
+function anchorImageNotes(anchors: ReadonlyArray<{ year: number; rgbStorageKey?: string | null }>, requireSharp: boolean): string[] {
+	if (!requireSharp) {
+		return [];
+	}
+	return anchors
+		.filter((anchor) => anchor.rgbStorageKey)
+		.map((anchor) => `${anchor.year}: imagem Landsat de 30 m não exibida (resolução insuficiente para ver o lote); o resultado da âncora segue no quadro de áreas.`);
+}
+
 export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOptions): Promise<SeriesPackageResult> {
 	const timings = { start: Date.now(), load: 0, images: 0, render: 0, zip: 0 };
 	const memory = startPeakMemorySampler();
@@ -88,6 +99,12 @@ export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOp
 		const images = await renderSceneImages(data, { upscale, focus }, files);
 		await progress(40, 'Baixando imagens de alta resolução ano a ano');
 		const highRes = await addHighResolutionImages(data, images, files, useHighRes, lockedFrame.mapBboxUtm);
+		if (images.requireSharp && images.sharpByYear.size === 0) {
+			throw new DomainError(
+				'ERR_EMISSION_BLOCKED',
+				'Nenhum ano da série tem imagem de 2 m limpa sobre o lote (nuvem ou cena que não cobre a área). A carta não é emitida com imagem borrada.',
+			);
+		}
 		await addComparisonMarkings(data, images, files);
 		timings.images = Date.now() - imagesStart;
 
@@ -97,6 +114,7 @@ export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOp
 		const fingerprint = computeFingerprint(data);
 		const commonWithInset = await buildSheetCommons({ data, lockedFrame, fingerprint, issuer: opts.issuer, emittedAt, sharpByYear: images.sharpByYear });
 		const anchors = listAnchors(series.planSummary);
+		const imageNotes = [...highRes.notes, ...anchorImageNotes(anchors, images.requireSharp)];
 		const outcomeLabel = planOutcomeLabel(series.planSummary);
 		const automaticAreas = buildAutomaticAreas(data);
 
@@ -128,7 +146,7 @@ export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOp
 		temporalHtml.forEach((html, index) => {
 			sheets.push({ html, pngPath: `analise_temporal/analise_temporal_${String(index + 1).padStart(2, '0')}.png` });
 		});
-		sheets.push(buildSummarySheetEntry(data, commonWithInset(112, 56), automaticAreas, outcomeLabel));
+		sheets.push(buildSummarySheetEntry(data, commonWithInset(112, 56), automaticAreas, outcomeLabel, imageNotes));
 		sheets.push(...(await buildVerificationSheets(data, images, commonWithInset(128, 50), lockedFrame)));
 		// Anexo com identificação e todos os vértices (as pranchas listam só os primeiros)
 		buildPlateAnnexPages({ bundle: first, paperFormat: 'A4', fingerprint, issueLabel: `Série #${series.seriesNumber}` }).forEach((html, index) => {

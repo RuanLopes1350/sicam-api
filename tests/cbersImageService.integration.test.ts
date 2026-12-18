@@ -90,12 +90,15 @@ describe('escolha da imagem CBERS', () => {
 		expect(options.map((option) => Math.round(option.validPct))).toEqual([50, 50]);
 	});
 
-	it('falha de rede não derruba a exportação', async () => {
+	it('falha de rede sobe a falha (a exportação não pode seguir com imagem borrada); a miniatura ilegível só some da lista', async () => {
 		const down = fakeCbersFetch({ searchStatus: 400 });
-		expect(await service(down).findImage({ choice: 'auto', request, targetDate: '2024-07-01' })).toBeNull();
+		await expect(service(down).findImage({ choice: 'auto', request, targetDate: '2024-07-01' })).rejects.toThrow(/HTTP 400/);
 		// arquivo ilegível: a busca funciona, a leitura de cada miniatura falha
 		const broken = fakeCbersFetch({ features: [feature('quebrada', '2024-05-05')], image: new ArrayBuffer(16) });
 		expect(await service(broken).listOptions({ request, targetDate: '2024-07-01' })).toEqual([]);
+		await expect(service(broken).findImage({ choice: 'auto', request, targetDate: '2024-07-01' })).rejects.toMatchObject({
+			errorCode: 'ERR_UPSTREAM_STAC_UNAVAILABLE',
+		});
 	});
 });
 

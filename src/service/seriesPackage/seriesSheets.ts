@@ -43,6 +43,7 @@ export function buildSummarySheetEntry(
 	common: SheetCommon,
 	automaticAreas: ReturnType<typeof buildAutomaticAreas>,
 	outcomeLabel: string,
+	imageNotes: readonly string[],
 ): Sheet {
 	const { series, epochs, comparisons } = data;
 	const plan = series.planSummary;
@@ -71,6 +72,7 @@ export function buildSummarySheetEntry(
 		})),
 		anchor: plan?.anchor ?? null,
 		automaticAreas,
+		imageNotes,
 	});
 	return { html, pngPath: null };
 }
@@ -122,7 +124,9 @@ export async function buildVerificationSheets(
 	lockedFrame: LockedCartographicFrame,
 ): Promise<Sheet[]> {
 	const sheets: Sheet[] = [];
-	for (const year of data.years) {
+	// Com imagem de 2 m exigida, ano sem ela não tem prancha (a Sentinel-2 ampliada sairia borrada)
+	const hasImage = (year: number) => !images.requireSharp || images.sharpByYear.has(year);
+	for (const year of data.years.filter(hasImage)) {
 		const epoch = data.epochByYear.get(year);
 		const html = buildYearSheet(
 			common,
@@ -139,7 +143,7 @@ export async function buildVerificationSheets(
 		);
 		sheets.push({ html, pngPath: `anos/${year}/${year}_verificacao.png` });
 	}
-	for (const { run, bundle, from, to } of data.comparisons) {
+	for (const { run, bundle, from, to } of data.comparisons.filter((comparison) => hasImage(comparison.to.year))) {
 		const html = buildComparisonSheet(
 			common,
 			{

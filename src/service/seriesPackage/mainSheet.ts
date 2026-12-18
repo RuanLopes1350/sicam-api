@@ -14,7 +14,7 @@ import type { FileCollector } from './packageFiles.js';
 import type { Bbox, LoadedSeries, Sheet } from './packageTypes.js';
 import type { SceneImageSet } from './sceneImages.js';
 import type { TemporalPanels } from './temporalPanels.js';
-import { cropSharpImage } from './sharpImages.js';
+import { cropSharpImage, type SharpYearImage } from './sharpImages.js';
 import type { buildAutomaticAreas } from './seriesSheets.js';
 
 // Caixa em graus (oeste, sul, leste, norte) de uma caixa UTM
@@ -32,18 +32,32 @@ interface MainImage {
 	sensor: string;
 }
 
+async function cropOf(image: SharpYearImage, bboxUtm: Bbox): Promise<MainImage> {
+	const cropped = await cropSharpImage(image, bboxUtm);
+	return { ...cropped, acquiredAt: image.acquiredAt, sensor: image.sensor };
+}
+
+// Quando o ano de referência não tem imagem de 2 m limpa, o mapa usa a imagem de 2 m mais recente da série
+// (a data dela aparece na carta). Só se não houver nenhuma é que o chamador cai para a Sentinel-2.
+async function latestSharpImage(images: SceneImageSet, bboxUtm: Bbox): Promise<MainImage | null> {
+	const latestYear = Math.max(...images.sharpByYear.keys());
+	const latest = images.sharpByYear.get(latestYear);
+	return latest ? cropOf(latest, bboxUtm) : null;
+}
+
 // Imagem de fundo do mapa principal. Na escolha automática reaproveita a de 2 m já baixada para o ano de
 // referência; com uma cena escolhida pelo analista, busca essa cena.
 async function findMainImage(
-	choice: string,
+	requestedChoice: string,
 	images: SceneImageSet,
 	referenceYear: number,
 	frame: { utmSrid: number; bboxUtm: Bbox; targetDate: string },
 ): Promise<MainImage | null> {
+	// Com imagem de 2 m exigida, o fundo "Sentinel-2" (10 m, borrado) não é oferecido: vale a escolha automática
+	const choice = requestedChoice === 'sentinel' && images.requireSharp ? 'auto' : requestedChoice;
 	const downloaded = choice === 'auto' ? images.sharpByYear.get(referenceYear) : undefined;
 	if (downloaded) {
-		const cropped = await cropSharpImage(downloaded, frame.bboxUtm);
-		return { ...cropped, acquiredAt: downloaded.acquiredAt, sensor: downloaded.sensor };
+		return cropOf(downloaded, frame.bboxUtm);
 	}
 	const found = await cbersImageService.findImage({
 		choice,
@@ -51,7 +65,7 @@ async function findMainImage(
 		targetDate: frame.targetDate,
 	});
 	if (!found) {
-		return null;
+		return choice === 'sentinel' ? null : latestSharpImage(images, frame.bboxUtm);
 	}
 	return {
 		png: found.png,

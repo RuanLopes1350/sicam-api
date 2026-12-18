@@ -82,6 +82,13 @@ function detail(overrides: { series?: Record<string, unknown>; epochs?: unknown[
 	};
 }
 
+// Imagem de 2 m de mentira que cobre o lote e a margem
+const sharpFor = (acquiredAt: string, sensor = 'CBERS-4A/WPM 2 m (INPE)') => ({
+	png: undefined as unknown as Buffer, bboxUtm: [WEST - 1_000, SOUTH - 1_000, WEST + SIDE_M + 1_000, SOUTH + SIDE_M + 1_000] as [number, number, number, number],
+	widthPx: 60, heightPx: 60, sensor, acquiredAt, sceneId: 'cena', cloudPct: 1,
+});
+const sharpMap = (years: number[]) => new Map(years.map((year) => [year, { ...sharpFor(`${year}-07-10`), png }]));
+
 const OPTIONS = { issuer: ISSUER, upscale: 1, pngScale: 1, highRes: false, emittedAt: new Date('2026-12-17T12:00:00Z') } as const;
 
 describe('pacote da série: cenários do orquestrador', () => {
@@ -113,6 +120,9 @@ describe('pacote da série: cenários do orquestrador', () => {
 	});
 
 	it('com alta resolução ligada, junta os arquivos baixados ao pacote', async () => {
+		mocks.highRes.mockResolvedValue({
+			files: [{ path: 'anos/2022/2022_alta_resolucao.jpg', buffer: Buffer.from('jpg'), mimeType: 'image/jpeg' }], items: [], notes: [], images: sharpMap([2022, 2023, 2024]),
+		});
 		const result = await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
 
 		expect((result.manifest.files as Array<{ path: string }>).map((file) => file.path)).toContain('anos/2022/2022_alta_resolucao.jpg');
@@ -121,6 +131,7 @@ describe('pacote da série: cenários do orquestrador', () => {
 
 	it('usa a data da cena do ano, ou o meio do ano quando a cena não tem data', async () => {
 		mocks.series.findDetailById.mockResolvedValue(detail({ epochs: [epoch(2022, { acquiredAt: null }), epoch(2023), epoch(2024)] }));
+		mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images: sharpMap([2022, 2023, 2024]) });
 
 		await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
 
@@ -232,6 +243,58 @@ describe('pacote da série: cenários do orquestrador', () => {
 		expect(html).not.toContain('fusão pelo SICAM em');
 	});
 
+	describe('só imagem de 2 m é mostrada (nada de Sentinel-2 ampliada e borrada)', () => {
+		const NOTE_2023 = '2023: sem imagem CBERS de 2 m limpa sobre o lote; o ano não aparece no quadro nem nas pranchas (a Sentinel-2 de 10 m só entra no cálculo da mata).';
+
+		it('ano sem imagem de 2 m fica fora das pranchas e das comparações, e o aviso vai para o resumo', async () => {
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [NOTE_2023], images: sharpMap([2022, 2024]) });
+
+			await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
+
+			const html = mocks.pdf.mock.calls[0]![0] as string;
+			expect(html).toContain('Cena de 2022 ·');
+			expect(html).toContain('Cena de 2024 ·');
+			expect(html).not.toContain('Cena de 2023 ·');
+			// As duas comparações terminam em 2023 ou dependem dele: 2022 → 2023 some; 2023 → 2024 usa a imagem de 2024
+			expect(html).not.toContain('Comparação 2022 → 2023');
+			expect(html).toContain('Comparação 2023 → 2024');
+			expect(html).toContain('<h4>Imagens de 2 m</h4>');
+			expect(html).toContain('2023: sem imagem CBERS de 2 m limpa sobre o lote');
+		});
+
+		it('sem imagem de 2 m no ano de referência, o mapa principal usa a mais recente da série, com a data dela', async () => {
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images: sharpMap([2022]) });
+			mocks.cbers.findImage.mockResolvedValue(null);
+
+			await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
+
+			const html = mocks.pdf.mock.calls[0]![0] as string;
+			expect(html).toContain('Imagem do mapa: CBERS-4A/WPM 2 m (INPE), 10/07/2022.');
+		});
+
+		it('nenhum ano com imagem de 2 m: a carta não é emitida, com a explicação', async () => {
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [NOTE_2023], images: new Map() });
+
+			await expect(buildSeriesPackage('s1', { ...OPTIONS, highRes: true })).rejects.toMatchObject({ errorCode: 'ERR_EMISSION_BLOCKED' });
+		});
+
+		it('o fundo "sentinel" não é oferecido quando a imagem de 2 m é exigida: vale a escolha automática', async () => {
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images: sharpMap([2022, 2023, 2024]) });
+
+			await buildSeriesPackage('s1', { ...OPTIONS, highRes: true, mainImage: 'sentinel' });
+
+			expect(mocks.cbers.findImage).not.toHaveBeenCalled();
+			expect(mocks.pdf.mock.calls[0]![0]).toContain('Imagem do mapa: CBERS-4A/WPM 2 m (INPE)');
+		});
+
+		it('com a alta resolução desligada de propósito, o fundo "sentinel" é respeitado e a Sentinel-2 aparece', async () => {
+			await buildSeriesPackage('s1', { ...OPTIONS, mainImage: 'sentinel' });
+
+			expect(mocks.cbers.findImage).toHaveBeenCalledWith(expect.objectContaining({ choice: 'sentinel' }));
+			expect(mocks.pdf.mock.calls[0]![0]).toContain('Cena de 2022 ·');
+		});
+	});
+
 	it('mapa principal com cena escolhida pelo analista cita a fusão do SICAM quando a cena é da coleção L4', async () => {
 		mocks.cbers.findImage.mockResolvedValue({ png, widthPx: 60, heightPx: 60, acquiredAt: '2022-08-05', sceneId: 'c', validPct: 100, cloudPct: 0, fusedBySicam: true, bboxUtm: [0, 0, 1, 1] });
 
@@ -257,6 +320,30 @@ describe('pacote da série: cenários do orquestrador', () => {
 
 		expect((result.manifest.files as Array<{ path: string }>).map((file) => file.path)).toContain('anos/2008/2008_cena_limpa.png');
 		expect(mocks.pdf.mock.calls[0]![0]).toContain('Âncora legal 2008');
+	});
+
+	it('com imagem de 2 m exigida, as âncoras Landsat (30 m) não são mostradas e o resumo explica; sem imagem de âncora, nada a explicar', async () => {
+		const base = { sensor: 'landsat-5', daysFromCutoff: -4, paired: true, clearedNowHa: 5, consolidatedHa: 3, afterCutoffHa: 2, ambiguousHa: 0, undeterminedHa: 0, forestCoverPct: 80 };
+		mocks.series.findDetailById.mockResolvedValue(detail({
+			series: {
+				planSummary: {
+					outcome: 'forest_found', referenceYear: 2024, forestYear: 2022, clearingYear: 2023, startYear: 2022, years: [2022, 2023, 2024], notes: [],
+					historicalAnchors: [{ ...base, year: 1998, acquiredAt: '1998-07-20' }],
+					anchor: { ...base, year: 2008, acquiredAt: '2008-07-18', rgbStorageKey: 'k/ancora.png', rgbSha256: sha(png) },
+				},
+			},
+		}));
+		mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images: sharpMap([2022, 2023, 2024]) });
+
+		await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
+
+		const html = mocks.pdf.mock.calls[0]![0] as string;
+		// O painel da imagem some (a legenda dele tem "· 80% mata"); o quadro com o resultado da âncora continua
+		expect(html).not.toMatch(/Âncora legal 2008 · \d+% mata/);
+		expect(html).toContain('<h4>Âncora legal 2008 (');
+		expect(html).toContain('2008: imagem Landsat de 30 m não exibida');
+		// A âncora de 1998 desta série não guardou imagem: não há o que explicar
+		expect(html).not.toContain('1998: imagem Landsat');
 	});
 
 	it('sem data de emissão informada usa a data atual', async () => {

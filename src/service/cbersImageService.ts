@@ -1,5 +1,6 @@
 // Escolhe e baixa a imagem CBERS-4A usada como fundo de mapa. Os recortes ficam guardados no armazenamento
-// privado para não baixar de novo. Falha de rede nunca derruba a exportação: sem CBERS, usa-se outra imagem.
+// privado para não baixar de novo. Falha de rede é tentada de novo e, se persistir, a exportação falha: uma
+// falha passageira nunca pode virar, em silêncio, uma imagem borrada na carta.
 import { env } from '../config/env.js';
 import { logger } from '../config/loggerConfig.js';
 import { storageRepository } from '../repository/storageRepository.js';
@@ -16,18 +17,24 @@ import {
 import { readCbersL4Frame } from '../utils/geo/cbersL4Client.js';
 import { projectCoords } from '../utils/geo/projRegistry.js';
 import type { SafeFetchOptions } from '../utils/helpers/antiSsrfHttp.js';
+import { DomainError } from '../utils/helpers/domainError.js';
 
 // Abaixo disso a cena deixa um pedaço visível do mapa sem imagem
 const MIN_VALID_PCT = 99;
 // Acima disso a cena é descartada por nuvem (estimativa; o analista ainda confere a miniatura)
 const MAX_CLOUD_PCT = 12;
 // A coleção fusionada pronta começa em 2023; de 2020 a 2022 só há as bandas separadas, que o SICAM funde
-const FUSED_FIRST_YEAR = 2023;
-const L4_FIRST_YEAR = 2020;
+const FUSED_FIRST_DATE = '2023-01-01';
+const L4_FIRST_DATE = '2020-01-01';
+// Procura cenas até este número de dias antes e depois da data da cena do ano (pode cruzar o ano)
+const SEARCH_WINDOW_DAYS = 150;
+// Tentativas de cada busca ou leitura antes de desistir, e espera entre elas (multiplicada pela tentativa)
+const READ_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 1500;
 // Muda quando o método de fusão muda, para recortes fundidos antes não serem reaproveitados do cache
 const FUSION_CACHE_VERSION = 'fusao2';
 // Cenas testadas até achar uma que cubra a moldura
-const MAX_ATTEMPTS = 4;
+const MAX_ATTEMPTS = 6;
 const MAX_OPTIONS = 6;
 const MAX_SIDE_PX = 2048;
 const MIN_SIDE_PX = 64;
@@ -68,16 +75,24 @@ export function buildCbersFrameRequest(
 	};
 }
 
-// Coleção do INPE que tem imagem de 2 m para o ano; null antes de 2020
-export function collectionForYear(year: number): string | null {
-	if (year >= FUSED_FIRST_YEAR) {
-		return CBERS_COLLECTION;
+// Coleções do INPE com imagem de 2 m na janela de datas: a pronta (2023 em diante) e a de bandas separadas (2020 em diante)
+export function collectionsForWindow(toDate: string): string[] {
+	const collections: string[] = [];
+	if (toDate >= FUSED_FIRST_DATE) {
+		collections.push(CBERS_COLLECTION);
 	}
-	return year >= L4_FIRST_YEAR ? CBERS_L4_COLLECTION : null;
+	if (toDate >= L4_FIRST_DATE) {
+		collections.push(CBERS_L4_COLLECTION);
+	}
+	return collections;
 }
 
 function daysBetween(a: string, b: string): number {
 	return Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
+}
+
+function shiftDays(date: string, days: number): string {
+	return new Date(Date.parse(date) + days * 86_400_000).toISOString().slice(0, 10);
 }
 
 export class CbersImageService {
@@ -92,25 +107,44 @@ export class CbersImageService {
 		return env.ENABLE_CBERS_IMAGERY && (env.NODE_ENV !== 'test' || this.testFetchOptions !== undefined);
 	}
 
-	// Cenas do mesmo ano da data alvo, da mais próxima para a mais distante
+	// Espera entre tentativas; nos testes vem do servidor simulado, para não atrasar a suíte
+	private retryDelayMs(): number {
+		return this.testFetchOptions ? (this.testFetchOptions.baseBackoffMs ?? 0) : RETRY_DELAY_MS;
+	}
+
+	// Falha passageira (rede, limite de requisições do INPE) é tentada de novo antes de valer como falha
+	private async withRetries<T>(task: () => Promise<T>): Promise<T> {
+		for (let attempt = 1; ; attempt++) {
+			try {
+				return await task();
+			} catch (error) {
+				if (attempt >= READ_ATTEMPTS) {
+					throw error;
+				}
+				await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs() * attempt));
+			}
+		}
+	}
+
+	// Cenas das duas coleções num intervalo ao redor da data alvo, da mais próxima para a mais distante.
+	// Se a mesma data existe nas duas, vale a pronta (do INPE) e não a fundida pelo SICAM.
 	private async listScenes(request: CbersFrameRequest, targetDate: string): Promise<CbersScene[]> {
 		const crs = `EPSG:${request.utmSrid}`;
 		const [west, south] = projectCoords(crs, 'EPSG:4674', request.bboxUtm[0], request.bboxUtm[1]);
 		const [east, north] = projectCoords(crs, 'EPSG:4674', request.bboxUtm[2], request.bboxUtm[3]);
-		const year = targetDate.slice(0, 4);
-		const collection = collectionForYear(Number(year));
-		if (!collection) {
-			return [];
-		}
+		const fromDate = shiftDays(targetDate, -SEARCH_WINDOW_DAYS);
+		const toDate = shiftDays(targetDate, SEARCH_WINDOW_DAYS);
 
-		const scenes = await searchCbersScenes({
-			bbox: [west, south, east, north],
-			fromDate: `${year}-01-01`,
-			toDate: `${year}-12-31`,
-			collection,
-			safeFetchOptions: this.testFetchOptions,
-		});
-		return scenes.sort((a, b) => daysBetween(a.acquiredAt, targetDate) - daysBetween(b.acquiredAt, targetDate));
+		const found: CbersScene[] = [];
+		for (const collection of collectionsForWindow(toDate)) {
+			const scenes = await this.withRetries(() =>
+				searchCbersScenes({ bbox: [west, south, east, north], fromDate, toDate, collection, safeFetchOptions: this.testFetchOptions }),
+			);
+			found.push(...scenes);
+		}
+		const readyDates = new Set(found.filter((scene) => !scene.l4Bands).map((scene) => scene.acquiredAt));
+		const unique = found.filter((scene) => !scene.l4Bands || !readyDates.has(scene.acquiredAt));
+		return unique.sort((a, b) => daysBetween(a.acquiredAt, targetDate) - daysBetween(b.acquiredAt, targetDate));
 	}
 
 	// Cenas da coleção L4 precisam de fusão; as demais já vêm coloridas
@@ -164,23 +198,35 @@ export class CbersImageService {
 		if (!this.isEnabled() || params.choice === 'sentinel') {
 			return null;
 		}
-		try {
-			const scenes = await this.listScenes(params.request, params.targetDate);
-			if (params.choice !== 'auto') {
-				const chosen = scenes.find((scene) => scene.id === params.choice);
-				return chosen ? await this.readWithCache(chosen, params.request) : null;
-			}
-			for (const scene of scenes.slice(0, MAX_ATTEMPTS)) {
-				const image = await this.readWithCache(scene, params.request);
-				if (image.validPct >= MIN_VALID_PCT && image.cloudPct <= MAX_CLOUD_PCT) {
-					return image;
-				}
-			}
-			return null;
-		} catch (error) {
-			logger.warn({ err: error }, 'Imagem CBERS indisponível.');
-			return null;
+		const scenes = await this.listScenes(params.request, params.targetDate);
+		if (params.choice !== 'auto') {
+			const chosen = scenes.find((scene) => scene.id === params.choice);
+			return chosen ? await this.withRetries(() => this.readWithCache(chosen, params.request)) : null;
 		}
+
+		// Cena que falha na leitura não encerra a busca: passa-se à próxima. Mas se nenhuma imagem limpa foi achada
+		// e alguma leitura falhou, não dá para afirmar que não há imagem: a falha sobe, em vez de virar imagem borrada.
+		let failures = 0;
+		for (const scene of scenes.slice(0, MAX_ATTEMPTS)) {
+			let image: CbersImage;
+			try {
+				image = await this.withRetries(() => this.readWithCache(scene, params.request));
+			} catch (error) {
+				failures++;
+				logger.warn({ err: error, sceneId: scene.id }, 'Imagem CBERS não pôde ser lida.');
+				continue;
+			}
+			if (image.validPct >= MIN_VALID_PCT && image.cloudPct <= MAX_CLOUD_PCT) {
+				return image;
+			}
+		}
+		if (failures > 0) {
+			throw new DomainError(
+				'ERR_UPSTREAM_STAC_UNAVAILABLE',
+				`Não foi possível baixar ${failures} imagem(ns) de 2 m do INPE. Tente emitir de novo daqui a pouco.`,
+			);
+		}
+		return null;
 	}
 
 	// Miniaturas do próprio lote, para o analista ver se há nuvem (o catálogo não informa)

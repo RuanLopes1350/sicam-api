@@ -38,6 +38,23 @@ describe('quadro temporal e coordenadas da carta-imagem', () => {
 		expect(svg).toContain('>N</text>');
 	});
 
+	it('estradas e limites são recortados na área da imagem (não aparecem fora do mapa)', () => {
+		const svg = renderTemporalPanelSvg({
+			jpegDataUri: 'data:image/jpeg;base64,AAAA',
+			widthPx: 500,
+			heightPx: 600,
+			bboxUtm: [812000, 8592000, 814500, 8595000],
+			utmSrid: 31980,
+			aoiRings4674: [[[-60.12, -12.71], [-60.119, -12.71], [-60.119, -12.709], [-60.12, -12.71]]],
+			label: 'x',
+			nameForClip: 'main',
+			roads: [{ cls: 'major', name: null, ref: null, coords: [[-60.2, -12.715], [-60.0, -12.715]] }],
+		});
+
+		expect(svg).toContain('<clipPath id="clip-main"><rect x="0" y="0" width="500" height="600"/></clipPath>');
+		expect(svg).toContain('<g clip-path="url(#clip-main)">');
+	});
+
 	it('quadro enorme usa o maior espaçamento de coordenadas; quadro minúsculo usa a menor barra de escala', () => {
 		const panel = (halfSizeM: number) =>
 			renderTemporalPanelSvg({

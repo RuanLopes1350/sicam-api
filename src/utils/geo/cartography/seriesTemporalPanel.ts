@@ -67,7 +67,11 @@ export function renderTemporalPanelSvg(p: TemporalPanelInput): string {
 		: '';
 
 	const toPixel = (lon: number, lat: number) => toPx(...projectCoords('EPSG:4674', crs, lon, lat));
-	const overlaysSvg = renderRoadsSvg(p.roads ?? [], toPixel, fs) + renderBoundariesSvg(p.boundaries ?? [], toPixel, fs);
+	// Estradas e limites passam da borda da imagem; sem o recorte elas apareceriam fora do mapa, na folga em volta dele
+	const clipId = `clip-${p.nameForClip}`;
+	const overlaysSvg =
+		`<clipPath id="${clipId}"><rect x="0" y="0" width="${W}" height="${H}"/></clipPath>` +
+		`<g clip-path="url(#${clipId})">${renderRoadsSvg(p.roads ?? [], toPixel, fs)}${renderBoundariesSvg(p.boundaries ?? [], toPixel, fs)}</g>`;
 
 	// Graticule geográfico: rótulos de longitude na borda inferior e de latitude na borda esquerda
 	const [lonBL, latBL] = projectCoords(crs, 'EPSG:4674', e0, n0);

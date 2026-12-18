@@ -1,3 +1,4 @@
+import type { AutomaticAreas } from '../src/utils/geo/cartography/areaStatements.js';
 import { describe, expect, it } from 'vitest';
 import { computeLockedCartographicFrame } from '../src/utils/geo/cartography/scaleAndLayout.js';
 import {
@@ -50,7 +51,7 @@ const comparisonData = {
 	fromYear: 2023, toYear: 2024, fromDate: '2023-07-01', toDate: '2024-07-01',
 	deforestationHa: 1.5, degradationHa: null, regrowthHa: 0.5, cloudMaskedHa: null, featureClasses: ['regrowth'] as const,
 };
-const automaticAreas = { referenceDate: '01/07/2024', clearedNow: null, suppression: null, anchor: null, history: null };
+const automaticAreas: AutomaticAreas = { referenceDate: '01/07/2024', clearedNow: null, suppression: null, anchor: null, history: null };
 
 describe('folhas por ano e de comparação', () => {
 	it('sem dano nem responsável: AOI, campos em branco para preencher e texto escapado', () => {
@@ -129,6 +130,15 @@ describe('folha de resumo', () => {
 		anchor: null,
 		automaticAreas,
 	};
+
+	it('lista os avisos sobre as imagens de 2 m (com texto escapado) só quando existem', () => {
+		const withNotes = buildSummarySheet(makeCommon(), { ...summary, imageNotes: ['2023: sem imagem <limpa>'] });
+
+		expect(withNotes).toContain('<h4>Imagens de 2 m</h4>');
+		expect(withNotes).toContain('2023: sem imagem &lt;limpa&gt;');
+		expect(buildSummarySheet(makeCommon(), summary)).not.toContain('Imagens de 2 m');
+		expect(buildSummarySheet(makeCommon(), { ...summary, imageNotes: [] })).not.toContain('Imagens de 2 m');
+	});
 
 	it('monta as tabelas, o gráfico de mata e deixa de fora o que não há (âncora, observações, dano)', () => {
 		const html = buildSummarySheet(makeCommon(), summary);
@@ -213,7 +223,7 @@ describe('carta principal e croqui de acesso', () => {
 
 	describe('destaque da área: dano delimitado ou desmatamento detectado', () => {
 		const detected = { ...automaticAreas, suppression: { fromDate: '31/07/2022', toDate: '21/07/2023', areaHa: 0.6012 } };
-		const mainWith = (common: SheetCommon, areas: typeof automaticAreas) =>
+		const mainWith = (common: SheetCommon, areas: AutomaticAreas) =>
 			buildMainSheet(common, {
 				mapSvg: '<svg id="map"></svg>', sketchSvg: '<svg id="sketch"></svg>', roadsAvailable: true,
 				referenceLabel: 'Imagem de referência', outcomeLabel: 'Resultado', automaticAreas: areas,
