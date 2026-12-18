@@ -589,9 +589,12 @@ describe('Fase 1 - Séries multitemporais (planejamento, épocas e comparações
 		expect(partial.json().detail).toMatch(/ainda não terminou/);
 		await getPool().query("UPDATE analysis_series SET status = 'ready_for_review' WHERE id = $1", [seriesId]);
 
-		// Sem dano marcado a série também não emite
+		// Sem município a série também não emite; sem dano marcado, emite (o dano é opcional)
+		const saved = await getPool().query('SELECT primary_municipality_name FROM analysis_cases WHERE id = $1', [caseId]);
+		await getPool().query('UPDATE analysis_cases SET primary_municipality_name = NULL WHERE id = $1', [caseId]);
 		const blocked = await requestExport(analystToken);
 		expect(blocked.json().code).toBe('ERR_EMISSION_BLOCKED');
+		await getPool().query('UPDATE analysis_cases SET primary_municipality_name = $2 WHERE id = $1', [caseId, saved.rows[0].primary_municipality_name]);
 		await markDamage(caseId);
 
 		const accepted = await requestExport(analystToken, { upscale: 4, focus: 'contexto' });

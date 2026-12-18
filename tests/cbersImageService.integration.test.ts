@@ -149,6 +149,33 @@ describe('imagens avulsas de alta resolução', () => {
 			'anos/2024/2024_alta_resolucao_mascara_aoi.jgw',
 		]);
 		expect(result.notes).toEqual([]);
+		// A imagem de 2 m fica à disposição do quadro temporal e das pranchas
+		expect(result.items[0]).toMatchObject({ fusedBySicam: false, cloudPctEstimate: 0 });
+		expect(result.images.get(2024)).toMatchObject({ sensor: 'CBERS-4A/WPM 2 m (INPE)', acquiredAt: '2024-07-10', bboxUtm: insideScene });
+	});
+
+	it('imagem fundida pelo SICAM (coleção L4) é identificada como tal e a moldura baixada pode ser maior que a das imagens avulsas', async () => {
+		const found = { sceneId: 'L4-2021', acquiredAt: '2021-07-29', png: await png(100, 100), validPct: 100, cloudPct: 3.456, fusedBySicam: true, widthPx: 100, heightPx: 100, bboxUtm: insideScene };
+		const requests: Array<[number, number, number, number]> = [];
+		const wider: [number, number, number, number] = [insideScene[0] - 200, insideScene[1] - 200, insideScene[2] + 200, insideScene[3] + 200];
+
+		const result = await buildHighResImages(
+			{ ...input, years: [2021], fetchBboxUtm: wider },
+			waybackDeps({
+				cbers: {
+					findImage: async (params: { request: { bboxUtm: [number, number, number, number] } }) => {
+						requests.push(params.request.bboxUtm);
+						return { ...found, widthPx: 400, heightPx: 400, png: await png(400, 400) };
+					},
+				} as unknown as CbersImageService,
+			}),
+		);
+
+		expect(requests).toEqual([wider]);
+		expect(result.items[0]).toMatchObject({ year: 2021, source: 'CBERS-4A/WPM 2 m (INPE), fusão feita pelo SICAM', fusedBySicam: true, cloudPctEstimate: 3.5 });
+		expect(result.images.get(2021)).toMatchObject({ sensor: 'CBERS-4A/WPM 2 m (INPE), fusão feita pelo SICAM', bboxUtm: wider });
+		// Os arquivos avulsos cobrem só a moldura das imagens avulsas: 400 m a 2 m por pixel (recorte de 800 m em 400 px)
+		expect(result.items[0]).toMatchObject({ widthPx: 200, heightPx: 200 });
 	});
 
 	it('sem CBERS usa o Wayback, tentando um zoom menor quando o primeiro falha', async () => {
@@ -179,19 +206,25 @@ describe('imagens avulsas de alta resolução', () => {
 				throw new Error('fora do ar');
 			},
 		}));
-		expect(noTiles.notes[0]).toContain('falha ao baixar os tiles');
+		expect(noTiles.notes.join(' ')).toContain('falha ao baixar os tiles');
 
 		const noCatalog = await buildHighResImages({ ...input, years: [2023, 2024] }, waybackDeps({
 			discoverWayback: async () => {
 				throw new Error('fora do ar');
 			},
 		}));
-		expect(noCatalog.notes).toEqual(['Imagens de alta resolução indisponíveis (catálogo Wayback fora do ar).']);
+		expect(noCatalog.notes).toEqual([
+			expect.stringContaining('2023: sem imagem CBERS de 2 m limpa'),
+			'Imagens de alta resolução indisponíveis (catálogo Wayback fora do ar).',
+		]);
 	});
 
 	it('com o Wayback desligado não inventa imagem', async () => {
 		const result = await buildHighResImages({ ...input, useWayback: false }, waybackDeps());
 
-		expect(result).toEqual({ files: [], items: [], notes: [] });
+		expect(result.files).toEqual([]);
+		expect(result.items).toEqual([]);
+		expect(result.images.size).toBe(0);
+		expect(result.notes).toEqual([expect.stringContaining('2024: sem imagem CBERS de 2 m limpa sobre o lote')]);
 	});
 });

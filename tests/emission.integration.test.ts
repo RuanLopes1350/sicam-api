@@ -11,18 +11,19 @@ import { assertReadyForEmission, findEmissionBlockers } from '../src/utils/valid
 import { insertCase, insertReadyRun, loginAs, markDamage, query, utmBox } from './helpers/fixtures.js';
 
 describe('Regras para emitir a carta', () => {
-	const ready = { hasDamage: true, municipalityName: 'Vilhena', stateUf: 'RO' };
+	const ready = { municipalityName: 'Vilhena', stateUf: 'RO' };
 
-	it('não há bloqueio com dano marcado e município preenchido', () => {
+	it('não há bloqueio com município e UF preenchidos, mesmo sem dano marcado', () => {
 		expect(findEmissionBlockers(ready)).toEqual([]);
 		expect(() => assertReadyForEmission(ready)).not.toThrow();
 	});
 
-	it('lista tudo o que falta de uma vez', () => {
-		const blockers = findEmissionBlockers({ hasDamage: false, municipalityName: null, stateUf: null });
-		expect(blockers.map((blocker) => blocker.reason)).toEqual(['DAMAGE_NOT_MARKED', 'MUNICIPALITY_MISSING']);
+	it('sem município ou sem UF (ou com UF em branco), bloqueia e explica o motivo', () => {
+		const blockers = findEmissionBlockers({ municipalityName: null, stateUf: null });
+		expect(blockers.map((blocker) => blocker.reason)).toEqual(['MUNICIPALITY_MISSING']);
 		expect(findEmissionBlockers({ ...ready, stateUf: '  ' })).toHaveLength(1);
-		expect(() => assertReadyForEmission({ ...ready, hasDamage: false })).toThrow(/marque o dano ambiental/);
+		expect(findEmissionBlockers({ ...ready, municipalityName: '' })).toHaveLength(1);
+		expect(() => assertReadyForEmission({ municipalityName: null, stateUf: null })).toThrow(/sem município ou UF/);
 	});
 });
 
@@ -56,18 +57,17 @@ describe('Bloqueio de emissão na API', () => {
 		await closeRedis();
 	});
 
-	it('recusa sem dano e município, mantendo a execução em revisão', async () => {
+	it('recusa sem município, mantendo a execução em revisão', async () => {
 		const response = await requestExport();
 
 		expect(response.statusCode).toBe(422);
 		expect(response.json().code).toBe('ERR_EMISSION_BLOCKED');
-		expect(response.json().invalidParams).toHaveLength(2);
+		expect(response.json().invalidParams).toHaveLength(1);
 		const [run] = await query<{ status: string }>('SELECT status FROM analysis_runs WHERE id = $1', [runId]);
 		expect(run!.status).toBe('ready_for_review');
 	});
 
-	it('aceita depois que o dano é marcado e o município preenchido', async () => {
-		await markDamage(caseId);
+	it('aceita depois que o município é preenchido, sem exigir dano marcado', async () => {
 		await query("UPDATE analysis_cases SET primary_municipality_name = 'Vilhena', state_uf = 'RO' WHERE id = $1", [caseId]);
 
 		expect((await requestExport()).statusCode).toBe(202);

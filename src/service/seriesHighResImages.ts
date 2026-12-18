@@ -2,11 +2,13 @@
 // Ordem de preferência: CBERS-4A de 2 m (INPE); quando não houver, Esri Wayback.
 import sharp from 'sharp';
 import { logger } from '../config/loggerConfig.js';
-import { CBERS_SOURCE_LABEL } from '../utils/geo/cbersClient.js';
+import { CBERS_FUSED_BY_SICAM_LABEL, CBERS_SOURCE_LABEL } from '../utils/geo/cbersClient.js';
 import { buildWorldFile, renderAoiMaskScenePng, type SceneFrame } from '../utils/geo/cartography/seriesImages.js';
 import { composeWaybackUtmFramePng } from '../utils/geo/cartography/waybackPlateComposer.js';
 import { discoverLocalWaybackVintages, type WaybackVintageItem } from '../utils/geo/waybackClient.js';
 import cbersImageService, { buildCbersFrameRequest, type CbersImageService } from './cbersImageService.js';
+import type { Bbox } from './seriesPackage/packageTypes.js';
+import { cropSharpImage, type SharpYearImage } from './seriesPackage/sharpImages.js';
 
 // Lado maior de até 4096 px (~0,6 m/px numa moldura de 2,5 km)
 const MAX_SIDE_PX = 4096;
@@ -24,6 +26,8 @@ export interface HighResResult {
 	files: PackageFile[];
 	items: Array<Record<string, unknown>>;
 	notes: string[];
+	// Imagens de 2 m de cada ano (só CBERS), usadas no quadro temporal e nas pranchas
+	images: Map<number, SharpYearImage>;
 }
 
 export interface HighResInput {
@@ -31,6 +35,8 @@ export interface HighResInput {
 	// Data da cena usada na análise em cada ano (aaaa-mm-dd)
 	dateOfYear: (year: number) => string;
 	frame: SceneFrame;
+	// Moldura baixada do INPE: cobre a das imagens avulsas e a da prancha; sem ela, vale a das imagens avulsas
+	fetchBboxUtm?: Bbox;
 	utmSrid: number;
 	aoiRings: ReadonlyArray<ReadonlyArray<[number, number]>>;
 	aoiCenterLonLat: [number, number];
@@ -70,23 +76,41 @@ async function buildYearFiles(year: number, png: Buffer, frame: SceneFrame, aoiR
 }
 
 async function addFromCbers(year: number, input: HighResInput, deps: HighResDependencies, result: HighResResult): Promise<boolean> {
-	const request = buildCbersFrameRequest(input.utmSrid, input.frame.bboxUtm);
+	const fetchBbox = input.fetchBboxUtm ?? input.frame.bboxUtm;
+	const request = buildCbersFrameRequest(input.utmSrid, fetchBbox);
 	const image = await deps.cbers.findImage({ choice: 'auto', request, targetDate: input.dateOfYear(year) });
 	if (!image) {
 		return false;
 	}
 
-	const frame = { ...input.frame, widthPx: image.widthPx, heightPx: image.heightPx };
-	const { mainFile, files } = await buildYearFiles(year, image.png, frame, input.aoiRings);
+	const source = image.fusedBySicam ? CBERS_FUSED_BY_SICAM_LABEL : CBERS_SOURCE_LABEL;
+	const sharpImage: SharpYearImage = {
+		png: image.png,
+		bboxUtm: fetchBbox,
+		widthPx: image.widthPx,
+		heightPx: image.heightPx,
+		sensor: source,
+		acquiredAt: image.acquiredAt,
+		sceneId: image.sceneId,
+		cloudPct: image.cloudPct,
+	};
+	result.images.set(year, sharpImage);
+
+	// Os arquivos avulsos cobrem só a moldura das imagens avulsas
+	const cropped = await cropSharpImage(sharpImage, input.frame.bboxUtm);
+	const frame = { ...input.frame, widthPx: cropped.widthPx, heightPx: cropped.heightPx };
+	const { mainFile, files } = await buildYearFiles(year, cropped.png, frame, input.aoiRings);
 	result.files.push(...files);
 	result.items.push({
 		year,
 		file: mainFile,
-		source: CBERS_SOURCE_LABEL,
+		source,
 		sceneId: image.sceneId,
 		acquiredAt: image.acquiredAt,
-		widthPx: image.widthPx,
-		heightPx: image.heightPx,
+		widthPx: cropped.widthPx,
+		heightPx: cropped.heightPx,
+		cloudPctEstimate: Number(image.cloudPct.toFixed(1)),
+		fusedBySicam: image.fusedBySicam,
 	});
 	return true;
 }
@@ -177,7 +201,7 @@ export async function buildHighResImages(
 	input: HighResInput,
 	deps: HighResDependencies = DEFAULT_DEPENDENCIES,
 ): Promise<HighResResult> {
-	const result: HighResResult = { files: [], items: [], notes: [] };
+	const result: HighResResult = { files: [], items: [], notes: [], images: new Map() };
 	// O catálogo do Wayback só é consultado se algum ano ficar sem CBERS
 	let vintages: readonly WaybackVintageItem[] | null = null;
 
@@ -185,6 +209,7 @@ export async function buildHighResImages(
 		if (await addFromCbers(year, input, deps, result)) {
 			continue;
 		}
+		result.notes.push(`${year}: sem imagem CBERS de 2 m limpa sobre o lote; as pranchas desse ano usam a Sentinel-2 (10 m).`);
 		if (!input.useWayback) {
 			continue;
 		}

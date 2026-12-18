@@ -4,23 +4,33 @@ import { fromCustomClient, type GeoTIFF, type GeoTIFFImage } from 'geotiff';
 import sharp from 'sharp';
 import { safeExternalFetch, type SafeFetchOptions } from '../helpers/antiSsrfHttp.js';
 import { DomainError } from '../helpers/domainError.js';
+import { estimateCloudPct, NO_DATA_RGB } from './cbersFusion.js';
 import { projectCoords } from './projRegistry.js';
 import { AntiSsrfGeoTiffClient } from './sclAnalyzer.js';
 
 export const CBERS_STAC_URL = 'https://data.inpe.br/bdc/stac/v1';
 export const CBERS_COLLECTION = 'CB4A-WPM-PCA-FUSED-1';
+// Antes de 2023 o INPE só publica as bandas separadas (pancromática de 2 m e cores de 8 m): o SICAM faz a fusão
+export const CBERS_L4_COLLECTION = 'CB4A-WPM-L4-DN-1';
 export const CBERS_PIXEL_M = 2;
 export const CBERS_SOURCE_LABEL = 'CBERS-4A/WPM 2 m (INPE)';
+export const CBERS_FUSED_BY_SICAM_LABEL = 'CBERS-4A/WPM 2 m (INPE), fusão feita pelo SICAM';
 export const CBERS_WHITELISTED_HOSTS: ReadonlySet<string> = new Set(['data.inpe.br']);
 
-// Cinza claro para a parte da moldura que a cena não cobre
-const NO_DATA_RGB = [241, 245, 249] as const;
+export interface CbersL4Bands {
+	pan: string;
+	red: string;
+	green: string;
+	blue: string;
+}
 
 export interface CbersScene {
 	id: string;
 	// aaaa-mm-dd
 	acquiredAt: string;
 	imageHref: string;
+	// Só nas cenas que precisam de fusão (coleção L4)
+	l4Bands?: CbersL4Bands;
 }
 
 export interface CbersFrameRequest {
@@ -34,25 +44,54 @@ export interface CbersFrame {
 	png: Buffer;
 	// Percentual da moldura que a cena realmente cobre
 	validPct: number;
+	// Estimativa do percentual da moldura com cara de nuvem
+	cloudPct: number;
 }
 
-function cbersFetchOptions(extra?: SafeFetchOptions): SafeFetchOptions {
+export function cbersFetchOptions(extra?: SafeFetchOptions): SafeFetchOptions {
 	return { timeoutMs: 30_000, ...extra, allowedHosts: CBERS_WHITELISTED_HOSTS };
+}
+
+interface StacFeature {
+	id: string;
+	properties: { datetime?: string };
+	assets: Record<string, { href?: string } | undefined>;
+}
+
+// Cena pronta (coleção fusionada) ou com as quatro bandas da fusão (coleção L4); sem isso a cena não serve
+function sceneFromFeature(feature: StacFeature, collection: string): CbersScene | null {
+	const datetime = feature.properties.datetime;
+	if (!datetime) {
+		return null;
+	}
+	const acquiredAt = datetime.slice(0, 10);
+	if (collection !== CBERS_L4_COLLECTION) {
+		const imageHref = feature.assets.tci?.href;
+		return imageHref ? { id: feature.id, acquiredAt, imageHref } : null;
+	}
+	// Bandas do WPM: 0 pancromática, 1 azul, 2 verde, 3 vermelho
+	const pan = feature.assets.BAND0?.href;
+	const blue = feature.assets.BAND1?.href;
+	const green = feature.assets.BAND2?.href;
+	const red = feature.assets.BAND3?.href;
+	return pan && blue && green && red ? { id: feature.id, acquiredAt, imageHref: pan, l4Bands: { pan, red, green, blue } } : null;
 }
 
 export async function searchCbersScenes(params: {
 	bbox: [number, number, number, number];
 	fromDate: string;
 	toDate: string;
+	collection?: string;
 	safeFetchOptions?: SafeFetchOptions;
 }): Promise<CbersScene[]> {
+	const collection = params.collection ?? CBERS_COLLECTION;
 	const response = await safeExternalFetch(
 		`${CBERS_STAC_URL}/search`,
 		{
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json', Accept: 'application/geo+json, application/json' },
 			body: JSON.stringify({
-				collections: [CBERS_COLLECTION],
+				collections: [collection],
 				bbox: params.bbox,
 				datetime: `${params.fromDate}T00:00:00Z/${params.toDate}T23:59:59Z`,
 				limit: 50,
@@ -64,22 +103,18 @@ export async function searchCbersScenes(params: {
 		throw new DomainError('ERR_UPSTREAM_STAC_UNAVAILABLE', `Catálogo CBERS respondeu HTTP ${response.status}.`);
 	}
 
-	const body = (await response.json()) as {
-		features?: Array<{ id: string; properties: { datetime?: string }; assets: { tci?: { href?: string } } }>;
-	};
-
+	const body = (await response.json()) as { features?: StacFeature[] };
 	const scenes: CbersScene[] = [];
 	for (const feature of body.features ?? []) {
-		const imageHref = feature.assets.tci?.href;
-		const datetime = feature.properties.datetime;
-		if (imageHref && datetime) {
-			scenes.push({ id: feature.id, acquiredAt: datetime.slice(0, 10), imageHref });
+		const scene = sceneFromFeature(feature, collection);
+		if (scene) {
+			scenes.push(scene);
 		}
 	}
 	return scenes;
 }
 
-interface Georeference {
+export interface Georeference {
 	crs: string;
 	originX: number;
 	originY: number;
@@ -90,7 +125,7 @@ interface Georeference {
 }
 
 // Escolhe a visão reduzida mais grosseira que ainda tem detalhe suficiente, para baixar menos dados
-async function openBestLevel(tiff: GeoTIFF, targetPixelM: number): Promise<Georeference> {
+export async function openBestLevel(tiff: GeoTIFF, targetPixelM: number): Promise<Georeference> {
 	const full = await tiff.getImage(0);
 	const keys = full.getGeoKeys();
 	const epsg = keys?.ProjectedCSTypeGeoKey;
@@ -124,7 +159,7 @@ async function openBestLevel(tiff: GeoTIFF, targetPixelM: number): Promise<Geore
 }
 
 // Posição, no arquivo, dos quatro cantos da moldura: [noroeste, nordeste, sudoeste, sudeste] em pixels
-function frameCornersInImage(request: CbersFrameRequest, geo: Georeference): Array<[number, number]> {
+export function frameCornersInImage(request: CbersFrameRequest, geo: Georeference): Array<[number, number]> {
 	const [west, south, east, north] = request.bboxUtm;
 	const corners: Array<[number, number]> = [
 		[west, north],
@@ -138,7 +173,7 @@ function frameCornersInImage(request: CbersFrameRequest, geo: Georeference): Arr
 	});
 }
 
-function interpolate(a: number, b: number, fraction: number): number {
+export function interpolate(a: number, b: number, fraction: number): number {
 	return a + (b - a) * fraction;
 }
 
@@ -209,5 +244,5 @@ export async function readCbersFrame(
 	const png = await sharp(output, { raw: { width: request.widthPx, height: request.heightPx, channels: 3 } })
 		.png()
 		.toBuffer();
-	return { png, validPct: (validPixels / (request.widthPx * request.heightPx)) * 100 };
+	return { png, validPct: (validPixels / (request.widthPx * request.heightPx)) * 100, cloudPct: estimateCloudPct(output) };
 }

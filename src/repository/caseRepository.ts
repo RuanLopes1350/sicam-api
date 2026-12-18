@@ -494,7 +494,6 @@ class CaseRepository {
 		try {
 			const [row] = await db
 				.select({
-					hasDamage: sql<boolean>`${analysisCases.damageGeom} IS NOT NULL`,
 					municipalityName: analysisCases.primaryMunicipalityName,
 					stateUf: analysisCases.stateUf,
 				})

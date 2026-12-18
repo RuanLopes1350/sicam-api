@@ -79,21 +79,23 @@ export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOp
 		const { first, series } = data;
 		timings.load = Date.now() - timings.start;
 
+		// A moldura das pranchas só depende da AOI; a imagem de 2 m é baixada já cobrindo-a
+		const lockedFrame = computeLockedCartographicFrame(first.aoiBoundsUtm, 'A4', MIN_SERIES_SCALE_DENOMINATOR);
+
 		// 2. Imagens avulsas (PNG + world file)
 		await progress(25, 'Gerando imagens PNG (cena limpa, máscara da AOI, marcações do NDVI)');
 		const imagesStart = Date.now();
 		const images = await renderSceneImages(data, { upscale, focus }, files);
 		await progress(40, 'Baixando imagens de alta resolução ano a ano');
-		const highRes = await addHighResolutionImages(data, images, files, useHighRes);
+		const highRes = await addHighResolutionImages(data, images, files, useHighRes, lockedFrame.mapBboxUtm);
 		await addComparisonMarkings(data, images, files);
 		timings.images = Date.now() - imagesStart;
 
 		// 3. Pranchas do PDF, numa única passada do Chromium
 		await progress(55, 'Renderizando pranchas de verificação e PDF da série');
 		const renderStart = Date.now();
-		const lockedFrame = computeLockedCartographicFrame(first.aoiBoundsUtm, 'A4', MIN_SERIES_SCALE_DENOMINATOR);
 		const fingerprint = computeFingerprint(data);
-		const commonWithInset = await buildSheetCommons({ data, lockedFrame, fingerprint, issuer: opts.issuer, emittedAt });
+		const commonWithInset = await buildSheetCommons({ data, lockedFrame, fingerprint, issuer: opts.issuer, emittedAt, sharpByYear: images.sharpByYear });
 		const anchors = listAnchors(series.planSummary);
 		const outcomeLabel = planOutcomeLabel(series.planSummary);
 		const automaticAreas = buildAutomaticAreas(data);

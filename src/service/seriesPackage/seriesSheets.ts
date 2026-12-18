@@ -85,9 +85,11 @@ async function renderVerificationPanel(
 	features: CartographyRunBundle['activeFeatures'],
 ): Promise<string> {
 	const { first, rasterByYear } = data;
+	// Prefere a imagem de 2 m; sem ela, a cena Sentinel-2 da análise
+	const sharpImage = images.sharpByYear.get(year);
 	const pngDataUri = await composePrintFramePngDataUri({
-		sourcePngBuffer: rasterByYear.get(year)!,
-		gridBboxUtm: images.gridBbox,
+		sourcePngBuffer: sharpImage ? sharpImage.png : rasterByYear.get(year)!,
+		gridBboxUtm: sharpImage ? sharpImage.bboxUtm : images.gridBbox,
 		mapBboxUtm: lockedFrame.mapBboxUtm,
 		targetWidthPx: lockedFrame.layout.mapInnerWidthPx,
 		targetHeightPx: lockedFrame.layout.mapInnerHeightPx,
@@ -104,6 +106,12 @@ async function renderVerificationPanel(
 		damageGeoJson: first.damage?.geoJson,
 		referencePoint: first.referencePoint?.lonLat,
 	});
+}
+
+// Imagem de 2 m mostrada no mapa do ano, ou undefined quando o mapa usa a própria cena do cálculo
+function shownImageOf(images: SceneImageSet, year: number) {
+	const sharpImage = images.sharpByYear.get(year);
+	return sharpImage ? { sensor: sharpImage.sensor, acquiredAt: sharpImage.acquiredAt } : undefined;
 }
 
 // Uma prancha de verificação por ano e uma por comparação
@@ -125,6 +133,7 @@ export async function buildVerificationSheets(
 				cloudPct: numberOrNull(epoch?.aoiCloudPct),
 				forestCoverPct: numberOrNull(epoch?.forestCoverPct),
 				role: roleLabelOrNull(epoch?.role, ROLE_LABEL),
+				shownImage: shownImageOf(images, year),
 			},
 			await renderVerificationPanel(data, images, lockedFrame, year, []),
 		);
