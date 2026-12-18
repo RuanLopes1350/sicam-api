@@ -1,7 +1,15 @@
 import type { FeatureClass } from '../../../config/db/schema/enums.js';
 import { type BrandInfo, brandHeaderHtml } from './brand.js';
 import { DAMAGE_COLOR, LOT_COLOR, LOT_LEGEND_LABEL, REFERENCE_COLOR, REFERENCE_LEGEND_LABEL } from './annotationStyle.js';
+import { ROAD_COLOR } from './mapOverlays.js';
 import { ANNEX_CSS } from './plateAnnex.js';
+import {
+	type AutomaticAreas,
+	automaticAreasBoxHtml,
+	buildAutomaticAreaRows,
+	damageHighlightHtml,
+	SUPPORT_MATERIAL_NOTE,
+} from './areaStatements.js';
 import { escapeHtmlStrict } from './plateTemplateHtml.js';
 import { computeGraphicScaleBar, renderGraphicScaleBarSvg, renderTrueNorthArrowSvg } from './scaleBarSvg.js';
 import {
@@ -50,6 +58,10 @@ table.vtx td:first-child { color: #475569; padding-right: 1.5mm; }
 .tgrid { position: absolute; left: 6mm; right: 6mm; top: 16mm; bottom: 9mm; display: grid; gap: 3mm; }
 .cell { position: relative; min-height: 0; min-width: 0; display: flex; align-items: center; justify-content: center; background: #F1F5F9; }
 .cell svg { max-width: 100%; max-height: 100%; }
+.damage-highlight { border: .7mm solid ${DAMAGE_COLOR}; }
+.damage-area { font-size: 5.4mm; font-weight: 800; }
+table.kv.auto td:first-child { width: 62%; }
+.auto-note { font-size: 2.3mm; color: #475569; margin-top: 1mm; }
 `;
 
 const FEATURE_LEGEND: Record<FeatureClass, { label: string; color: string }> = {
@@ -93,7 +105,7 @@ function chrome(common: SheetCommon, headline: string, sub: string, inner: strin
 	<div class="band"><div style="display:flex;align-items:center;min-width:0">${brandHeaderHtml(common.brand, 8.6)}<div class="t">${escapeHtmlStrict(headline)}</div></div><div class="s">${escapeHtmlStrict(sub)}</div></div>
 	<div class="stripe"></div>
 	${inner}
-	<div class="foot"><span>SICAM · Protocolo ${escapeHtmlStrict(common.protocolCode)} · Série #${common.seriesNumber} · SIRGAS 2000 (EPSG:${common.utmSrid})</span><span>${escapeHtmlStrict(common.issuerLine)} · ${escapeHtmlStrict(common.emittedAtLabel)} · ${escapeHtmlStrict(common.fingerprintShort)}</span></div>
+	<div class="foot"><span>SICAM · ${SUPPORT_MATERIAL_NOTE} · Protocolo ${escapeHtmlStrict(common.protocolCode)} · Série #${common.seriesNumber} · SIRGAS 2000 (EPSG:${common.utmSrid})</span><span>${escapeHtmlStrict(common.issuerLine)} · ${escapeHtmlStrict(common.emittedAtLabel)} · ${escapeHtmlStrict(common.fingerprintShort)}</span></div>
 </section>`;
 }
 
@@ -137,7 +149,9 @@ function responsibleBox(common: SheetCommon): string {
 
 function infoBlocks(common: SheetCommon, rows: Array<[string, string]>, legendHtml: string): string {
 	const scale = computeGraphicScaleBar(common.frame.scaleDenominator, 'A4');
-	const [lon, lat] = common.aoiCenterLonLat;
+	// Com dano marcado, o ponto informado é o centroide dele, o mesmo da lista de vértices
+	const [lon, lat] = common.damage ? common.damage.centroidLonLat : common.aoiCenterLonLat;
+	const centerLabel = common.damage ? 'Centroide do dano' : 'Centro da AOI';
 	const kv = rows
 		.map(([k, v]) => `<tr><td>${escapeHtmlStrict(k)}</td><td>${escapeHtmlStrict(v)}</td></tr>`)
 		.join('');
@@ -145,7 +159,7 @@ function infoBlocks(common: SheetCommon, rows: Array<[string, string]>, legendHt
 		<div class="box grow"><h4>Localização no estado</h4>${common.insetSvg}</div>
 		<div class="box"><h4>Dados de verificação</h4><table class="kv">
 			<tr><td>Município / UF</td><td>${escapeHtmlStrict(common.municipality ?? '-')} / ${escapeHtmlStrict(common.uf ?? '-')}</td></tr>
-			<tr><td>Centro da AOI</td><td>${formatDmsCoordinate(lat, 'lat')} · ${formatDmsCoordinate(lon, 'lon')}</td></tr>
+			<tr><td>${centerLabel}</td><td>${formatDmsCoordinate(lat, 'lat')} · ${formatDmsCoordinate(lon, 'lon')}</td></tr>
 			${areaKvRows(common)}
 			<tr><td>Escala</td><td>${formatScaleRatio(common.frame.scaleDenominator)} (A4)</td></tr>
 			${kv}</table></div>
@@ -244,9 +258,13 @@ export interface SummaryData {
 	epochs: Array<{ year: number; role: string; acquiredAt: string; sensor: string; forestCoverPct: number | null; inClearedPct: number | null }>;
 	comparisons: Array<{ label: string; deforestationHa: number | null; degradationHa: number | null; regrowthHa: number | null }>;
 	anchor: null | {
-		year: number; sensor: string; acquiredAt: string; paired: boolean;
-		clearedNowHa: number; consolidatedHa: number; afterCutoffHa: number; ambiguousHa: number; undeterminedHa: number;
+		year: number;
+		sensor: string;
+		acquiredAt: string;
+		paired: boolean;
+		ambiguousHa: number;
 	};
+	automaticAreas: AutomaticAreas;
 }
 
 function forestBars(epochs: SummaryData['epochs']): string {
@@ -255,12 +273,24 @@ function forestBars(epochs: SummaryData['epochs']): string {
 	const w = 130, h = 46, bw = Math.min(14, (w - 10) / items.length - 2);
 	const bars = items
 		.map((e, i) => {
+			// O filtro acima só deixa épocas com cobertura informada
+			const forestPct = e.forestCoverPct!;
 			const x = 6 + i * (bw + 2);
-			const bh = ((e.forestCoverPct ?? 0) / 100) * (h - 12);
-			return `<rect x="${x}" y="${h - 6 - bh}" width="${bw}" height="${bh}" fill="#168821" /><text x="${x + bw / 2}" y="${h - 1.5}" font-size="2.6" text-anchor="middle">${e.year}</text><text x="${x + bw / 2}" y="${h - 7 - bh}" font-size="2.4" text-anchor="middle">${Math.round(e.forestCoverPct ?? 0)}%</text>`;
+			const bh = (forestPct / 100) * (h - 12);
+			return `<rect x="${x}" y="${h - 6 - bh}" width="${bw}" height="${bh}" fill="#168821" /><text x="${x + bw / 2}" y="${h - 1.5}" font-size="2.6" text-anchor="middle">${e.year}</text><text x="${x + bw / 2}" y="${h - 7 - bh}" font-size="2.4" text-anchor="middle">${Math.round(forestPct)}%</text>`;
 		})
 		.join('');
 	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}mm" height="${h}mm" style="font-family:'Liberation Sans',Arial,sans-serif"><line x1="4" y1="${h - 6}" x2="${w - 2}" y2="${h - 6}" stroke="#475569" stroke-width=".3"/>${bars}</svg>`;
+}
+
+// Explica de onde veio a comparação com a data de corte legal
+function anchorNoteBox(anchor: NonNullable<SummaryData['anchor']>): string {
+	const method = anchor.paired
+		? 'Comparação Landsat × Landsat.'
+		: 'Sem Landsat de controle: comparação Landsat × Sentinel-2 (sujeita a viés de sensor).';
+	return `<div class="box"><h4>Âncora legal ${anchor.year} (${escapeHtmlStrict(anchor.sensor)}, ${anchor.acquiredAt})</h4>
+		<div>Área ambígua: ${formatAreaPtBr(anchor.ambiguousHa)} ha.</div>
+		<div style="font-size:2.4mm;color:#475569;margin-top:1mm">${method} Indicativo; confirmar por curadoria.</div></div>`;
 }
 
 export function buildSummarySheet(common: SheetCommon, d: SummaryData): string {
@@ -271,14 +301,9 @@ export function buildSummarySheet(common: SheetCommon, d: SummaryData): string {
 	const cmpRows = d.comparisons
 		.map((c) => `<tr><td>${escapeHtmlStrict(c.label)}</td><td>${f(c.deforestationHa)}</td><td>${f(c.degradationHa)}</td><td>${f(c.regrowthHa)}</td></tr>`)
 		.join('');
-	const anchor = d.anchor
-		? `<div class="box"><h4>Âncora legal ${d.anchor.year} (${escapeHtmlStrict(d.anchor.sensor)}, ${d.anchor.acquiredAt})</h4>
-			<table class="kv"><tr><td>Hoje sem mata</td><td>${f(d.anchor.clearedNowHa)} ha</td></tr>
-			<tr><td>Já sem mata em ${d.anchor.year}</td><td>${f(d.anchor.consolidatedHa)} ha</td></tr>
-			<tr><td>Desmatado depois</td><td>${f(d.anchor.afterCutoffHa)} ha</td></tr>
-			<tr><td>Ambíguo</td><td>${f(d.anchor.ambiguousHa)} ha</td></tr></table>
-			<div style="font-size:2.4mm;color:#475569;margin-top:1mm">${d.anchor.paired ? 'Comparação Landsat × Landsat.' : 'Sem Landsat de controle: comparação Landsat × Sentinel-2 (sujeita a viés de sensor).'} Indicativo; confirmar por curadoria.</div></div>`
-		: '';
+	const damageBox = common.damage ? damageHighlightHtml(common.damage.areaHa) : '';
+	const automaticBox = automaticAreasBoxHtml(buildAutomaticAreaRows(d.automaticAreas));
+	const anchor = d.anchor ? anchorNoteBox(d.anchor) : '';
 	const notes = d.planNotes.map((n) => `<li>${escapeHtmlStrict(n)}</li>`).join('');
 	const inner = `<div class="body">
 		<div class="col-info" style="flex:0 0 118mm">
@@ -290,6 +315,8 @@ export function buildSummarySheet(common: SheetCommon, d: SummaryData): string {
 				<tr><td>Estratégia</td><td>${escapeHtmlStrict(d.strategy)} · referência ${d.referenceYear}</td></tr>
 				<tr><td>Preset / motor</td><td>${escapeHtmlStrict(d.presetName)} · ${escapeHtmlStrict(d.engineVersion)}</td></tr>
 				<tr><td>Resultado do plano</td><td>${escapeHtmlStrict(d.planOutcomeLabel)}</td></tr></table></div>
+			${damageBox}
+			${automaticBox}
 			${anchor}
 		</div>
 		<div class="col-info">
@@ -351,13 +378,15 @@ export interface MainSheetData {
 	sketchSvg: string;
 	roadsAvailable: boolean;
 	referenceLabel: string;
-	findings: Array<[string, string]>;
+	outcomeLabel: string;
+	automaticAreas: AutomaticAreas;
 }
 
 // Carta principal (uma folha): mapa grande da referência com a AOI e o ponto de referência, localização no estado,
 // croqui de acesso, legenda, vértices, resultado da série, elaboração e identificação do responsável.
 export function buildMainSheet(common: SheetCommon, d: MainSheetData): string {
-	const kv = d.findings.map(([k, v]) => `<tr><td>${escapeHtmlStrict(k)}</td><td>${escapeHtmlStrict(v)}</td></tr>`).join('');
+	const damageBox = common.damage ? damageHighlightHtml(common.damage.areaHa) : '';
+	const automaticBox = automaticAreasBoxHtml(buildAutomaticAreaRows(d.automaticAreas));
 	return chrome(
 		common,
 		`Carta-Imagem · ${common.title}`,
@@ -370,6 +399,7 @@ export function buildMainSheet(common: SheetCommon, d: MainSheetData): string {
 			<div class="col-info" style="flex:0 0 78mm;gap:2mm">
 				<div class="box"><h4>Município de ${escapeHtmlStrict(common.municipality ?? '-')}${common.uf ? ' / ' + escapeHtmlStrict(common.uf) : ''}</h4>${common.insetSvg}</div>
 				<div class="box" style="padding:1.2mm"><h4 style="margin-left:1.2mm">Croqui de acesso</h4>${d.sketchSvg}</div>
+				${elaborationBox(common)}
 			</div>
 			<div class="col-info" style="flex:1;gap:2mm">
 				<div class="box"><h4>Legenda</h4><div class="legend" style="flex-direction:column;gap:.8mm">
@@ -380,11 +410,12 @@ export function buildMainSheet(common: SheetCommon, d: MainSheetData): string {
 					<span><i class="sw" style="background:#fff;border:.45mm dashed ${LOT_COLOR}"></i>${LOT_LEGEND_LABEL}: ${formatAreaPtBr(common.aoiAreaHa, 4)} ha</span>`
 							: `<span><i class="sw" style="background:#fff;border:.5mm solid #E11D48"></i>Área de análise (AOI): ${formatAreaPtBr(common.aoiAreaHa, 4)} ha</span>`
 					}
-					<span><i class="sw" style="background:#B45309"></i>Vias (croqui): principais · secundárias · locais</span>
-					<span><i class="sw" style="background:#E8EEF9"></i>Limites municipais (mapa do estado)</span></div></div>
-				<div class="box"><h4>Resultado da análise</h4><table class="kv">${kv}</table></div>
-				${verticesBox(common, 12, false)}
-				${elaborationBox(common)}
+					<span><i class="sw" style="background:${ROAD_COLOR}"></i>Estradas (mapa e croqui)</span>
+					<span><i class="sw" style="background:#fff;border:.45mm dashed #0F172A"></i>Limite municipal</span></div></div>
+				${damageBox}
+				${automaticBox}
+				<div class="box"><h4>Resultado da série</h4><div>${escapeHtmlStrict(d.outcomeLabel)}</div></div>
+				${verticesBox(common, MAX_VERTICES_LISTED, false)}
 				${responsibleBox(common)}
 			</div>
 		</div>`,

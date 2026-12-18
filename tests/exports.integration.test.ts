@@ -5,11 +5,11 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { closeDb } from '../src/config/dbConfig.js';
-import { runMigrations } from '../src/config/db/migrate.js';
+import { runMigrations } from '../src/config/db/runMigrations.js';
 import { env } from '../src/config/env.js';
 import { closeRedis } from '../src/config/redisConfig.js';
 import { closeS3, ensurePrivateBucket } from '../src/config/s3Config.js';
-import { runSeed } from '../src/seeds/index.js';
+import { runSeed } from '../src/seeds/seedOperators.js';
 import exportService from '../src/service/exportService.js';
 import runService from '../src/service/runService.js';
 import {
@@ -27,6 +27,8 @@ import { sha256Hex } from '../src/utils/helpers/crypto.js';
 import type { AoiPolygonGeoJson } from '../src/utils/validation/caseValidation.js';
 import { processCartographyExportJob } from '../src/workers/cartographyExportWorker.js';
 import { processGeoAnalysisJob } from '../src/workers/geoAnalysisWorker.js';
+
+import { markDamage } from './helpers/fixtures.js';
 
 function makeUtmBoxAoiGeoJson(
 	eMin: number,
@@ -586,6 +588,9 @@ describe('Task API-10 - Pacote Técnico .zip, Cadeia SHA-256, Congelamento e Int
 	});
 
 	it('deve impor RBAC, Idempotency-Key e travas de estado, além de recuperar de falha transitória sem congelar', async () => {
+		// A emissão exige dano marcado (regra coberta em emission.integration.test.ts)
+		await markDamage(caseId);
+
 		// Auditor e Admin não podem disparar exportação -> 403
 		for (const token of [auditorToken, adminToken]) {
 			const forbidRes = await app.inject({
@@ -859,9 +864,9 @@ describe('Task API-10 - Pacote Técnico .zip, Cadeia SHA-256, Congelamento e Int
 		expect(dlZipRes.headers['x-artifact-sha256']).toBe(sseZipSha);
 		expect(sha256Hex(dlZipRes.rawPayload)).toBe(sseZipSha);
 
-		// Descompacta o .zip em memória e confere os 17 arquivos (incluindo Carta-Imagem PDF + PNG) e integridade de 100% dos hashes do manifesto
+		// Descompacta o .zip em memória e confere os 19 arquivos (com o dano em GeoJSON e KML, incluindo Carta-Imagem PDF + PNG) e integridade de 100% dos hashes do manifesto
 		const unpacked = extractZipEntriesFromBuffer(dlZipRes.rawPayload);
-		expect(unpacked.size).toBe(17);
+		expect(unpacked.size).toBe(19);
 
 		const platePngEntry = unpacked.get('01_carta_imagem_comparativa.png');
 		expect(platePngEntry).toBeDefined();
@@ -876,7 +881,7 @@ describe('Task API-10 - Pacote Técnico .zip, Cadeia SHA-256, Congelamento e Int
 		expect(manifestEntry).toBeDefined();
 		const manifestJson = JSON.parse(manifestEntry!.buffer.toString('utf8'));
 		expect(manifestJson.cryptographicCustody.pdfSha256).toBe(ssePdfSha);
-		expect(manifestJson.cryptographicCustody.files).toHaveLength(16);
+		expect(manifestJson.cryptographicCustody.files).toHaveLength(18);
 
 		for (const fileMeta of manifestJson.cryptographicCustody.files as Array<{
 			path: string;

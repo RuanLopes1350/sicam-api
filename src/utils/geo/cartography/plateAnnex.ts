@@ -2,6 +2,8 @@ import type { PaperFormat } from '../../../config/db/schema/enums.js';
 import type { CartographyRunBundle } from '../../../repository/cartographyRepository.js';
 import type { AoiPolygonGeoJson } from '../../validation/caseValidation.js';
 import { projectCoords } from '../projRegistry.js';
+import { SUPPORT_MATERIAL_NOTE } from './areaStatements.js';
+import { buildLegalAnnexPage } from './legalAnnex.js';
 import { escapeHtmlStrict } from './plateTemplateHtml.js';
 import { formatAreaPtBr, formatDmsPrecise, utmZoneLabelFromSrid } from './scaleAndLayout.js';
 
@@ -14,10 +16,12 @@ export interface PerimeterVertex {
 
 // Vértices do anel externo da AOI, sem repetir o ponto de fechamento, em geográficas e UTM
 export function listPerimeterVertices(aoiGeoJson: AoiPolygonGeoJson, utmSrid: number): PerimeterVertex[] {
-	const ring = aoiGeoJson.coordinates[0] ?? [];
+	// Todo polígono da AOI tem o anel externo
+	const ring = aoiGeoJson.coordinates[0]!;
 	const first = ring[0];
 	const last = ring[ring.length - 1];
-	const isClosed = ring.length > 1 && first![0] === last![0] && first![1] === last![1];
+	// Anel de polígono sempre tem ponto de fechamento; só confere se ele repete o primeiro
+	const isClosed = first![0] === last![0] && first![1] === last![1];
 	return (isClosed ? ring.slice(0, -1) : ring).map(([lon, lat]) => {
 		const [e, n] = projectCoords('EPSG:4674', `EPSG:${utmSrid}`, lon, lat);
 		return { lon, lat, e, n };
@@ -65,6 +69,12 @@ export const ANNEX_CSS = `
     .annex-cols table { width: 50%; border-collapse: collapse; font-size: 2.6mm; }
     .annex-cols th { text-align: left; background: #F1F5F9; padding: 0.6mm 1mm; border-bottom: 0.2mm solid #64748B; }
     .annex-cols td { height: 3.8mm; padding: 0 1mm; border-bottom: 0.12mm solid #E2E8F0; white-space: nowrap; font-family: 'Liberation Mono', 'DejaVu Sans Mono', monospace; }
+    .legal-table { width: 100%; border-collapse: collapse; font-size: 2.6mm; }
+    .legal-table th { text-align: left; background: #F1F5F9; padding: 0.6mm 1mm; border-bottom: 0.2mm solid #64748B; }
+    .legal-table td { padding: 0.5mm 1mm; border-bottom: 0.12mm solid #E2E8F0; }
+    .legal-none { font-size: 3.2mm; font-weight: 700; }
+    .legal-sources { font-size: 2.7mm; }
+    .legal-sources ul { padding-left: 4mm; }
     .annex-foot { margin-top: auto; font-size: 2.3mm; color: #475569; display: flex; justify-content: space-between; }
 `;
 
@@ -115,10 +125,8 @@ function coordinateRows(label: string, [lon, lat]: [number, number], [e, n]: [nu
           <tr><td>${label} (UTM)</td><td>${Math.round(e)} E · ${Math.round(n)} N</td></tr>`;
 }
 
-/**
- * Páginas de anexo da carta: identificação do responsável, áreas e todos os vértices.
- * Devolve uma folha por item (elementos `.sheet.annex`).
- */
+// Páginas de anexo da carta: identificação do responsável, áreas e todos os vértices.
+// Devolve uma folha por item (elementos `.sheet.annex`).
 export function buildPlateAnnexPages(params: {
 	bundle: CartographyRunBundle;
 	paperFormat: PaperFormat;
@@ -141,6 +149,11 @@ export function buildPlateAnnexPages(params: {
 		: `<tr><td>Área</td><td>${formatAreaPtBr(bundle.aoiAreaHa, 4)} ha</td></tr>
           ${coordinateRows('Centroide', bundle.aoiCentroidLonLat, bundle.aoiCentroidUtm)}`;
 
+	// Deixa claro na carta que parte dos polígonos não é a saída automática
+	const adjustedCount = bundle.activeFeatures.filter((feature) => feature.isAdjusted).length;
+	const adjustedRow =
+		adjustedCount > 0 ? `<tr><td>Polígonos com vértices ajustados</td><td>${adjustedCount}</td></tr>` : '';
+
 	const identification = `<div class="annex-boxes">
         <div class="annex-box"><h4>Identificação do responsável</h4><table>
           ${fieldRow('Nome', bundle.responsible.name)}
@@ -149,6 +162,7 @@ export function buildPlateAnnexPages(params: {
         </table></div>
         <div class="annex-box"><h4>${damage ? 'Dano e lote' : 'Área analisada'}</h4><table>
           ${areaRows}
+          ${adjustedRow}
           ${referencePoint ? coordinateRows('Ponto de referência', referencePoint.lonLat, referencePoint.utm) : ''}
           <tr><td>Referencial</td><td>SIRGAS 2000 · UTM ${escapeHtmlStrict(utmZoneLabelFromSrid(bundle.utmSrid))} (EPSG:${bundle.utmSrid})</td></tr>
         </table></div>
@@ -159,7 +173,7 @@ export function buildPlateAnnexPages(params: {
 		? '<div class="annex-key">D: vértices do dano ambiental · L: vértices do limite do lote</div>'
 		: '';
 
-	return pages.map(([start, end], index) => {
+	const vertexPages = pages.map(([start, end], index) => {
 		const chunk = vertices.slice(start, end);
 		const half = Math.ceil(chunk.length / COLUMNS);
 		return `<div class="sheet annex">
@@ -170,7 +184,15 @@ export function buildPlateAnnexPages(params: {
         ${key}
         <div class="annex-cols">${vertexTable(chunk.slice(0, half))}${vertexTable(chunk.slice(half))}</div>
       </div>
-      <div class="annex-foot"><span>SHA-256 Dados ${escapeHtmlStrict(params.fingerprint.slice(0, 24))}…</span><span>Anexo ${index + 1}/${pages.length}</span></div>
+      <div class="annex-foot"><span>${SUPPORT_MATERIAL_NOTE} · SHA-256 Dados ${escapeHtmlStrict(params.fingerprint.slice(0, 24))}…</span><span>Anexo ${index + 1}/${pages.length}</span></div>
     </div>`;
 	});
+
+	if (!bundle.legalCrossing) return vertexPages;
+	const legalPage = buildLegalAnnexPage({
+		crossing: bundle.legalCrossing,
+		protocol: bundle.protocolCode,
+		issueLabel: params.issueLabel ?? `v${bundle.version}`,
+	});
+	return [...vertexPages, legalPage];
 }

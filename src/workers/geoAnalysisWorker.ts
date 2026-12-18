@@ -47,6 +47,151 @@ export interface GeoAnalysisWorkerOptions {
 	safeFetchOptions?: SafeFetchOptions;
 }
 
+type WorkerContext = NonNullable<Awaited<ReturnType<typeof runRepository.findWorkerExecutionContext>>>;
+type PipelineResult = Awaited<ReturnType<typeof runGeoCoreAnalysisPipeline>>;
+
+// Guarda no armazenamento privado as 5 imagens de evidência e devolve os dados que o banco precisa registrar
+async function uploadRasterEvidences(
+	ctx: WorkerContext,
+	runId: string,
+	pipelineResult: PipelineResult,
+): Promise<PersistRasterAssetInput[]> {
+	return Promise.all(
+		RASTER_TYPES.map(async (assetType) => {
+			const rendered = pipelineResult.postClassification.rasterEvidences.rasters[assetType];
+			const key = storageRepository.buildRasterStorageKey(ctx.caseId, runId, assetType);
+			const stored = await storageRepository.putPrivateObject({
+				key,
+				body: rendered.buffer,
+				contentType: rendered.mimeType,
+				sha256Hex: rendered.sha256,
+				metadata: {
+					caseId: ctx.caseId,
+					runId,
+					assetType,
+				},
+			});
+
+			return {
+				assetType,
+				storageBucket: stored.bucket,
+				storageKey: stored.key,
+				mimeType: rendered.mimeType,
+				sizeBytes: rendered.sizeBytes,
+				sha256: stored.sha256,
+				widthPx: rendered.widthPx,
+				heightPx: rendered.heightPx,
+				bounds4674: rendered.bounds4674,
+			};
+		}),
+	);
+}
+
+// Grava o resultado no banco numa transação só (execução concluída, polígonos e auditoria)
+async function completeRun(
+	ctx: WorkerContext,
+	runId: string,
+	correlationId: string,
+	pipelineResult: PipelineResult,
+	uploadedRasters: PersistRasterAssetInput[],
+) {
+	return withTransaction(async (tx) => {
+		const completed = await runRepository.completeRunInTransaction(
+			{
+				runId,
+				utmSrid: ctx.utmSrid,
+				aoiAreaHa: ctx.aoiAreaHa,
+				aoiTotalPixels: pipelineResult.postClassification.filteredMetrics.aoiTotalPixels,
+				cloudMaskedPixels: pipelineResult.postClassification.filteredMetrics.cloudMaskedPixels,
+				noDataPixels: pipelineResult.postClassification.filteredMetrics.noDataPixels,
+				dataQuality: pipelineResult.dataQuality,
+				rasters: uploadedRasters,
+				features: pipelineResult.postClassification.features,
+			},
+			tx,
+		);
+
+		await auditRepository.insert(
+			{
+				actorUserId: ctx.executedBy,
+				action: 'run_completed',
+				entityType: 'analysis_run',
+				entityId: runId,
+				correlationId,
+				metadata: {
+					caseId: ctx.caseId,
+					engineVersion: pipelineResult.engineVersion,
+					dataDegraded: pipelineResult.dataQuality.degraded,
+					dataWarnings: pipelineResult.dataQuality.warnings,
+					...completed,
+				},
+			},
+			tx,
+		);
+
+		return completed;
+	});
+}
+
+// Decide se a falha é definitiva (erro 4xx do domínio ou última tentativa) e, se for, marca a execução como falha.
+// Devolve o que o chamador precisa para relançar o erro do jeito certo.
+async function handleJobFailure(job: Job<GeoAnalysisJobPayload>, ctx: WorkerContext, err: unknown) {
+	const { runId, correlationId } = job.data;
+	const isDomain4xx =
+		err instanceof DomainError && err.statusCode >= 400 && err.statusCode < 500;
+	const errorCode =
+		err instanceof DomainError ? err.errorCode : 'ERR_INTERNAL_SERVER_ERROR';
+	const safeMessage =
+		err instanceof DomainError
+			? err.message
+			: 'Falha inesperada durante o processamento multitemporal geo-core.';
+
+	const maxAttempts = job.opts.attempts ?? 1;
+	const isFinalAttempt = isDomain4xx || job.attemptsMade + 1 >= maxAttempts;
+
+	logger.error(
+		{
+			runId,
+			attempt: job.attemptsMade + 1,
+			maxAttempts,
+			isFinalAttempt,
+			errorCode,
+			err,
+		},
+		'Erro ao processar job geo-analysis',
+	);
+
+	if (isFinalAttempt) {
+		await withTransaction(async (tx) => {
+			await runRepository.markRunFailed(runId, errorCode, safeMessage, tx);
+			await auditRepository.insert(
+				{
+					actorUserId: ctx.executedBy,
+					action: 'run_failed',
+					entityType: 'analysis_run',
+					entityId: runId,
+					correlationId,
+					metadata: {
+						caseId: ctx.caseId,
+						errorCode,
+						errorDetail: safeMessage,
+					},
+				},
+				tx,
+			);
+		});
+
+		await seriesService.refreshStatusForRun(runId).catch((e) => logger.warn({ err: e, runId }, 'Falha ao atualizar status da série.'));
+		await runEventsRepository.publishEvent(runId, 'run.failed', {
+			runId,
+			status: 'failed',
+			errorCode,
+			message: safeMessage,
+		});
+	}
+	return { isDomain4xx, safeMessage };
+}
+
 export async function processGeoAnalysisJob(
 	job: Job<GeoAnalysisJobPayload>,
 	opts: { safeFetchOptions?: SafeFetchOptions } = {},
@@ -99,72 +244,9 @@ export async function processGeoAnalysisJob(
 			},
 		});
 
-		const uploadedRasters: PersistRasterAssetInput[] = await Promise.all(
-			RASTER_TYPES.map(async (assetType) => {
-				const rendered = pipelineResult.postClassification.rasterEvidences.rasters[assetType];
-				const key = storageRepository.buildRasterStorageKey(ctx.caseId, runId, assetType);
-				const stored = await storageRepository.putPrivateObject({
-					key,
-					body: rendered.buffer,
-					contentType: rendered.mimeType,
-					sha256Hex: rendered.sha256,
-					metadata: {
-						caseId: ctx.caseId,
-						runId,
-						assetType,
-					},
-				});
+		const uploadedRasters = await uploadRasterEvidences(ctx, runId, pipelineResult);
 
-				return {
-					assetType,
-					storageBucket: stored.bucket,
-					storageKey: stored.key,
-					mimeType: rendered.mimeType,
-					sizeBytes: rendered.sizeBytes,
-					sha256: stored.sha256,
-					widthPx: rendered.widthPx,
-					heightPx: rendered.heightPx,
-					bounds4674: rendered.bounds4674,
-				};
-			}),
-		);
-
-		const summary = await withTransaction(async (tx) => {
-			const completed = await runRepository.completeRunInTransaction(
-				{
-					runId,
-					utmSrid: ctx.utmSrid,
-					aoiAreaHa: ctx.aoiAreaHa,
-					aoiTotalPixels: pipelineResult.postClassification.filteredMetrics.aoiTotalPixels,
-					cloudMaskedPixels: pipelineResult.postClassification.filteredMetrics.cloudMaskedPixels,
-					noDataPixels: pipelineResult.postClassification.filteredMetrics.noDataPixels,
-					dataQuality: pipelineResult.dataQuality,
-					rasters: uploadedRasters,
-					features: pipelineResult.postClassification.features,
-				},
-				tx,
-			);
-
-			await auditRepository.insert(
-				{
-					actorUserId: ctx.executedBy,
-					action: 'run_completed',
-					entityType: 'analysis_run',
-					entityId: runId,
-					correlationId,
-					metadata: {
-						caseId: ctx.caseId,
-						engineVersion: pipelineResult.engineVersion,
-						dataDegraded: pipelineResult.dataQuality.degraded,
-						dataWarnings: pipelineResult.dataQuality.warnings,
-						...completed,
-					},
-				},
-				tx,
-			);
-
-			return completed;
-		});
+		const summary = await completeRun(ctx, runId, correlationId, pipelineResult, uploadedRasters);
 
 		await seriesService.refreshStatusForRun(runId).catch((e) => logger.warn({ err: e, runId }, 'Falha ao atualizar status da série.'));
 
@@ -184,58 +266,7 @@ export async function processGeoAnalysisJob(
 			},
 		});
 	} catch (err) {
-		const isDomain4xx =
-			err instanceof DomainError && err.statusCode >= 400 && err.statusCode < 500;
-		const errorCode =
-			err instanceof DomainError ? err.errorCode : 'ERR_INTERNAL_SERVER_ERROR';
-		const safeMessage =
-			err instanceof DomainError
-				? err.message
-				: 'Falha inesperada durante o processamento multitemporal geo-core.';
-
-		const maxAttempts = job.opts.attempts ?? 1;
-		const isFinalAttempt = isDomain4xx || job.attemptsMade + 1 >= maxAttempts;
-
-		logger.error(
-			{
-				runId,
-				attempt: job.attemptsMade + 1,
-				maxAttempts,
-				isFinalAttempt,
-				errorCode,
-				err,
-			},
-			'Erro ao processar job geo-analysis',
-		);
-
-		if (isFinalAttempt) {
-			await withTransaction(async (tx) => {
-				await runRepository.markRunFailed(runId, errorCode, safeMessage, tx);
-				await auditRepository.insert(
-					{
-						actorUserId: ctx.executedBy,
-						action: 'run_failed',
-						entityType: 'analysis_run',
-						entityId: runId,
-						correlationId,
-						metadata: {
-							caseId: ctx.caseId,
-							errorCode,
-							errorDetail: safeMessage,
-						},
-					},
-					tx,
-				);
-			});
-
-			await seriesService.refreshStatusForRun(runId).catch((e) => logger.warn({ err: e, runId }, 'Falha ao atualizar status da série.'));
-			await runEventsRepository.publishEvent(runId, 'run.failed', {
-				runId,
-				status: 'failed',
-				errorCode,
-				message: safeMessage,
-			});
-		}
+		const { isDomain4xx, safeMessage } = await handleJobFailure(job, ctx, err);
 
 		if (isDomain4xx) {
 			throw new UnrecoverableError(safeMessage);

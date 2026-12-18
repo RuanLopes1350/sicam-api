@@ -1,6 +1,7 @@
 import { withTransaction } from '../config/dbConfig.js';
 import { logger } from '../config/loggerConfig.js';
 import auditRepository from '../repository/auditRepository.js';
+import caseRepository from '../repository/caseRepository.js';
 import exportRepository from '../repository/exportRepository.js';
 import runEventsRepository from '../repository/runEventsRepository.js';
 import seriesExportRepository from '../repository/seriesExportRepository.js';
@@ -13,10 +14,25 @@ import {
 	SeriesExportDownloadQuerySchema,
 	SeriesExportIdParamsSchema,
 } from '../utils/validation/seriesExportValidation.js';
+import { assertReadyForEmission } from '../utils/validation/emissionRules.js';
 import { SeriesIdParamsSchema } from '../utils/validation/seriesValidation.js';
 import { buildSeriesPackage } from './seriesPackageBuilder.js';
+import { listPerimeterVertices } from '../utils/geo/cartography/plateAnnex.js';
+import cbersImageService, { buildCbersFrameRequest } from './cbersImageService.js';
 
 type ExportRow = NonNullable<Awaited<ReturnType<typeof seriesExportRepository.findById>>>;
+
+const THUMBNAIL_SIDE_PX = 320;
+
+// Retângulo do lote com a mesma folga das imagens do pacote: 25% do maior lado, no mínimo 150 m
+function frameAroundAoi(vertices: ReadonlyArray<{ e: number; n: number }>): [number, number, number, number] {
+	const eastings = vertices.map((vertex) => vertex.e);
+	const northings = vertices.map((vertex) => vertex.n);
+	const [west, east] = [Math.min(...eastings), Math.max(...eastings)];
+	const [south, north] = [Math.min(...northings), Math.max(...northings)];
+	const margin = Math.max(150, Math.max(east - west, north - south) * 0.25);
+	return [west - margin, south - margin, east + margin, north + margin];
+}
 
 const toItem = (r: ExportRow) => ({
 	id: r.id,
@@ -24,6 +40,7 @@ const toItem = (r: ExportRow) => ({
 	status: r.status,
 	upscale: r.upscale,
 	focus: r.focus,
+	mainImage: r.mainImage,
 	fileCount: r.fileCount,
 	pdfSizeBytes: r.pdfSizeBytes,
 	pdfSha256: r.pdfSha256,
@@ -55,6 +72,7 @@ export class SeriesExportService {
 		if (!ready) {
 			throw new DomainError('ERR_RUN_NOT_REVIEWABLE', 'A série ainda não tem comparações concluídas para exportar.');
 		}
+		assertReadyForEmission(await caseRepository.findEmissionFields(detail.series.caseId));
 		if (await seriesExportRepository.hasActiveForSeries(seriesId)) {
 			throw new DomainError('ERR_CONCURRENT_JOBS_LIMIT', 'Já existe uma exportação em andamento para esta série.');
 		}
@@ -63,6 +81,7 @@ export class SeriesExportService {
 			seriesId,
 			upscale: body.upscale,
 			focus: body.focus,
+			mainImage: body.mainImage,
 			requestedBy: actor.id,
 		});
 		try {
@@ -89,6 +108,33 @@ export class SeriesExportService {
 		return { items: rows.map(toItem) };
 	}
 
+	// Miniaturas CBERS do lote no ano de referência, para o analista escolher o fundo do mapa principal
+	async listMainImageOptions(rawParams: unknown) {
+		const { seriesId } = SeriesIdParamsSchema.parse(rawParams);
+		const detail = await seriesRepository.findDetailById(seriesId);
+		if (!detail) throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Série multitemporal não encontrada.');
+		const envelope = await caseRepository.findSpatialEnvelopeById(detail.series.caseId);
+		if (!envelope) throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Caso de análise não encontrado.');
+
+		const bboxUtm = frameAroundAoi(listPerimeterVertices(envelope.aoiGeoJson, envelope.utmSrid));
+		const referenceYear = detail.series.referenceYear;
+		const referenceEpoch = detail.epochs.find((epoch) => epoch.year === referenceYear && epoch.acquiredAt);
+		const targetDate = referenceEpoch?.acquiredAt?.toISOString().slice(0, 10) ?? `${referenceYear}-07-15`;
+
+		const images = await cbersImageService.listOptions({
+			request: buildCbersFrameRequest(envelope.utmSrid, bboxUtm, THUMBNAIL_SIDE_PX),
+			targetDate,
+		});
+		return {
+			items: images.map((image) => ({
+				sceneId: image.sceneId,
+				acquiredAt: image.acquiredAt,
+				coveragePct: Number(image.validPct.toFixed(1)),
+				thumbnailDataUri: `data:image/png;base64,${image.png.toString('base64')}`,
+			})),
+		};
+	}
+
 	// Executado pelo worker `series-export`
 	async processExportJob(exportId: string, correlationId: string): Promise<void> {
 		const exp = await seriesExportRepository.findById(exportId);
@@ -106,6 +152,7 @@ export class SeriesExportService {
 			issuer: { fullName: issuer.fullName, registrationCode: issuer.registrationCode },
 			upscale: exp.upscale,
 			focus: exp.focus,
+			mainImage: exp.mainImage,
 		});
 
 		const base = `cases/${pkg.caseId}/series/${exp.seriesId}/exports/${exportId}`;

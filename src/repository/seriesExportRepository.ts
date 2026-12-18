@@ -18,7 +18,7 @@ export interface FinishSeriesExportInput {
 
 class SeriesExportRepository {
 	async create(
-		input: { seriesId: string; upscale: number; focus: 'aoi' | 'contexto'; requestedBy: string },
+		input: { seriesId: string; upscale: number; focus: 'aoi' | 'contexto'; mainImage: string; requestedBy: string },
 		db: DbExecutor = getDb(),
 	) {
 		try {
@@ -79,21 +79,33 @@ class SeriesExportRepository {
 	}
 
 	async markProcessing(id: string, db: DbExecutor = getDb()): Promise<void> {
-		await db.update(seriesExports).set({ status: 'processing', errorCode: null, errorDetail: null }).where(eq(seriesExports.id, id));
+		try {
+			await db.update(seriesExports).set({ status: 'processing', errorCode: null, errorDetail: null }).where(eq(seriesExports.id, id));
+		} catch (error) {
+			throw parseDatabaseError(error, 'SeriesExportRepository.markProcessing');
+		}
 	}
 
 	async markReady(id: string, input: FinishSeriesExportInput, db: DbExecutor = getDb()): Promise<void> {
-		await db
-			.update(seriesExports)
-			.set({ status: 'ready', ...input, errorCode: null, errorDetail: null, finishedAt: new Date() })
-			.where(eq(seriesExports.id, id));
+		try {
+			await db
+				.update(seriesExports)
+				.set({ status: 'ready', ...input, errorCode: null, errorDetail: null, finishedAt: new Date() })
+				.where(eq(seriesExports.id, id));
+		} catch (error) {
+			throw parseDatabaseError(error, 'SeriesExportRepository.markReady');
+		}
 	}
 
 	async markFailed(id: string, errorCode: string, errorDetail: string, db: DbExecutor = getDb()): Promise<void> {
-		await db
-			.update(seriesExports)
-			.set({ status: 'failed', errorCode, errorDetail: errorDetail.slice(0, 500), finishedAt: new Date() })
-			.where(eq(seriesExports.id, id));
+		try {
+			await db
+				.update(seriesExports)
+				.set({ status: 'failed', errorCode, errorDetail: errorDetail.slice(0, 500), finishedAt: new Date() })
+				.where(eq(seriesExports.id, id));
+		} catch (error) {
+			throw parseDatabaseError(error, 'SeriesExportRepository.markFailed');
+		}
 	}
 }
 

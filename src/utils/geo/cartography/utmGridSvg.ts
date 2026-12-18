@@ -80,9 +80,7 @@ export function computeUtmGridLines(frame: LockedCartographicFrame): ComputedUtm
 	const eFirst = Math.ceil(eMapMin / stepM) * stepM;
 	for (let e = eFirst; e <= eMapMax + 1e-6; e += stepM) {
 		const xMm = gridGutterMm + ((e - eMapMin) / frame.mapWidthM) * mapInnerWidthMm;
-		if (xMm < gridGutterMm - 1e-4 || xMm > gridGutterMm + mapInnerWidthMm + 1e-4) {
-			continue;
-		}
+		// O laço só percorre linhas dentro do quadro, então a posição sempre cai dentro da moldura
 		const distFromLeft = xMm - gridGutterMm;
 		const distFromRight = gridGutterMm + mapInnerWidthMm - xMm;
 		const showLabel =
@@ -99,9 +97,7 @@ export function computeUtmGridLines(frame: LockedCartographicFrame): ComputedUtm
 	const nFirst = Math.ceil(nMapMin / stepM) * stepM;
 	for (let n = nFirst; n <= nMapMax + 1e-6; n += stepM) {
 		const yMm = gridGutterMm + ((nMapMax - n) / frame.mapHeightM) * mapInnerHeightMm;
-		if (yMm < gridGutterMm - 1e-4 || yMm > gridGutterMm + mapInnerHeightMm + 1e-4) {
-			continue;
-		}
+		// Idem: a posição vertical sempre cai dentro da moldura
 		const distFromTop = yMm - gridGutterMm;
 		const distFromBottom = gridGutterMm + mapInnerHeightMm - yMm;
 		const showLabel =
@@ -216,6 +212,154 @@ function featureStyleAttributes(
 }
 
 // Spec Parte II - Seções 3 e 4: Renderiza quadro completo T0 ou T1 em SVG milimétrico vetorial
+type UtmGrid = ReturnType<typeof computeUtmGridLines>;
+
+// Polígonos das feições detectadas (só no painel T1), pintados pela cor de cada classe
+function buildFeaturePolygonsSvg(
+	features: ReadonlyArray<CartographicVectorFeatureInput>,
+	utmSrid: number,
+	frame: LockedCartographicFrame,
+): string {
+	return features
+		.map((feat) => {
+			const pathD = ringsGeoJsonToSvgPath(feat.geomGeoJson.coordinates, utmSrid, frame);
+			if (!pathD) return '';
+			const style = featureStyleAttributes(feat.featureClass, 't1');
+			return `<path d="${pathD}" fill="${style.fill}" fill-rule="evenodd" stroke="${style.stroke}" stroke-width="${style.strokeWidthMm}" stroke-linejoin="round" />`;
+		})
+		.join('\n');
+}
+
+// Rótulos P1, P2... no centro das feições (só no painel T1), no máximo MAX_FEATURE_LABELS_ON_PLATE
+function buildFeatureLabelsSvg(
+	features: ReadonlyArray<CartographicVectorFeatureInput>,
+	frame: LockedCartographicFrame,
+): string {
+	const labelFontMm = ((6.0 * 25.4) / 72).toFixed(2);
+	return features
+		.slice(0, MAX_FEATURE_LABELS_ON_PLATE)
+		.map((feat) => {
+			const [lx, ly] = utmToPanelMm(feat.centroidUtmE, feat.centroidUtmN, frame);
+			return `<text x="${lx.toFixed(2)}" y="${ly.toFixed(2)}" text-anchor="middle" dominant-baseline="central" font-size="${labelFontMm}" font-weight="700" fill="#FFFFFF" stroke="#000000" stroke-width="0.5" paint-order="stroke fill">P${feat.featureSequence}</text>`;
+		})
+		.join('\n');
+}
+
+// Cruzetas nos cruzamentos da grade UTM: um traço escuro com um traço branco fino por cima, para ler em qualquer fundo
+function buildGridCrosshairsSvg(grid: UtmGrid): string {
+	const half = 1.5;
+	return grid.eLines
+		.map((eastLine) =>
+			grid.nLines
+				.map((northLine) => {
+					const x = eastLine.posMm.toFixed(2);
+					const y = northLine.posMm.toFixed(2);
+					const left = (eastLine.posMm - half).toFixed(2);
+					const right = (eastLine.posMm + half).toFixed(2);
+					const top = (northLine.posMm - half).toFixed(2);
+					const bottom = (northLine.posMm + half).toFixed(2);
+					return `
+            <line x1="${left}" y1="${y}" x2="${right}" y2="${y}" stroke="#0F172A" stroke-width="0.38" stroke-opacity="0.45" />
+            <line x1="${x}" y1="${top}" x2="${x}" y2="${bottom}" stroke="#0F172A" stroke-width="0.38" stroke-opacity="0.45" />
+            <line x1="${left}" y1="${y}" x2="${right}" y2="${y}" stroke="#FFFFFF" stroke-width="0.20" stroke-opacity="0.75" />
+            <line x1="${x}" y1="${top}" x2="${x}" y2="${bottom}" stroke="#FFFFFF" stroke-width="0.20" stroke-opacity="0.75" />
+          `;
+				})
+				.join(''),
+		)
+		.join('');
+}
+
+// Marcas e valores das coordenadas Leste (em cima e embaixo) e Norte (à esquerda e à direita) na margem do quadro
+function buildGridTicksAndLabelsSvg(grid: UtmGrid, frame: LockedCartographicFrame): string {
+	const { gridGutterMm: gutter, mapInnerWidthMm: innerW, mapInnerHeightMm: innerH, gridFontPt } = frame.layout;
+	const gridFontMm = ((gridFontPt * 25.4) / 72).toFixed(2);
+	const tickLen = 2.0;
+	const bottomY = gutter + innerH;
+	const rightX = gutter + innerW;
+
+	const eastSvg = grid.eLines
+		.map((line) => {
+			const x = line.posMm.toFixed(2);
+			const topTick = `<line x1="${x}" y1="${(gutter - tickLen).toFixed(2)}" x2="${x}" y2="${gutter.toFixed(2)}" stroke="#111827" stroke-width="0.22" />`;
+			const bottomTick = `<line x1="${x}" y1="${bottomY.toFixed(2)}" x2="${x}" y2="${(bottomY + tickLen).toFixed(2)}" stroke="#111827" stroke-width="0.22" />`;
+			if (!line.showLabel) {
+				return `${topTick}${bottomTick}`;
+			}
+			const topLabel = `<text x="${x}" y="${(gutter - tickLen - 1.1).toFixed(2)}" text-anchor="middle" font-size="${gridFontMm}" fill="#111827">${line.label}</text>`;
+			const bottomLabel = `<text x="${x}" y="${(bottomY + tickLen + 2.8).toFixed(2)}" text-anchor="middle" font-size="${gridFontMm}" fill="#111827">${line.label}</text>`;
+			return `${topTick}${bottomTick}${topLabel}${bottomLabel}`;
+		})
+		.join('\n');
+
+	const northSvg = grid.nLines
+		.map((line) => {
+			const y = line.posMm.toFixed(2);
+			const leftTick = `<line x1="${(gutter - tickLen).toFixed(2)}" y1="${y}" x2="${gutter.toFixed(2)}" y2="${y}" stroke="#111827" stroke-width="0.22" />`;
+			const rightTick = `<line x1="${rightX.toFixed(2)}" y1="${y}" x2="${(rightX + tickLen).toFixed(2)}" y2="${y}" stroke="#111827" stroke-width="0.22" />`;
+			if (!line.showLabel) {
+				return `${leftTick}${rightTick}`;
+			}
+			const leftX = (gutter - tickLen - 1.4).toFixed(2);
+			const rightLabelX = (rightX + tickLen + 2.8).toFixed(2);
+			const leftLabel = `<text x="${leftX}" y="${y}" text-anchor="middle" transform="rotate(-90 ${leftX} ${y})" font-size="${gridFontMm}" fill="#111827">${line.label}</text>`;
+			const rightLabel = `<text x="${rightLabelX}" y="${y}" text-anchor="middle" transform="rotate(-90 ${rightLabelX} ${y})" font-size="${gridFontMm}" fill="#111827">${line.label}</text>`;
+			return `${leftTick}${rightTick}${leftLabel}${rightLabel}`;
+		})
+		.join('\n');
+
+	return `${eastSvg}\n${northSvg}`;
+}
+
+// Contorno da AOI. Com o dano marcado, o contorno principal é o do dano e a AOI passa a limite do lote (tracejado).
+function buildAoiOutlineSvg(aoiPath: string, hasDamage: boolean): string {
+	if (hasDamage) {
+		return `<path d="${aoiPath}" fill="none" stroke="#000000" stroke-width="0.90" stroke-linejoin="round" />
+      <path d="${aoiPath}" fill="none" stroke="${LOT_COLOR}" stroke-width="0.50" stroke-dasharray="2.2 1.4" stroke-linejoin="round" />`;
+	}
+	return `<path d="${aoiPath}" fill="none" stroke="#000000" stroke-width="0.90" stroke-linejoin="round" />
+      <path d="${aoiPath}" fill="none" stroke="#FFD600" stroke-width="0.45" stroke-linejoin="round" />`;
+}
+
+// Marcações do caso: contorno do dano e ponto de referência (quando existem)
+function buildAnnotationsSvg(
+	damageGeoJson: DamageGeoJson | null | undefined,
+	referencePoint: [number, number] | null | undefined,
+	utmSrid: number,
+	frame: LockedCartographicFrame,
+): string {
+	let svg = '';
+	if (damageGeoJson) {
+		const damagePath = ringsGeoJsonToSvgPath(damageGeoJson.coordinates.flat(), utmSrid, frame);
+		svg += `<path data-role="damage" d="${damagePath}" fill="none" stroke="#000000" stroke-width="1.05" stroke-linejoin="round" />
+      <path d="${damagePath}" fill="none" stroke="${DAMAGE_COLOR}" stroke-width="0.60" stroke-linejoin="round" />`;
+	}
+	if (referencePoint) {
+		const [easting, northing] = projectCoords('EPSG:4674', `EPSG:${utmSrid}`, referencePoint[0], referencePoint[1]);
+		const [rx, ry] = utmToPanelMm(easting, northing, frame);
+		svg += `<circle data-role="reference-point" cx="${rx.toFixed(2)}" cy="${ry.toFixed(2)}" r="1.1" fill="${REFERENCE_COLOR}" stroke="#FFFFFF" stroke-width="0.35" />`;
+	}
+	return svg;
+}
+
+// Hachuras da legenda (desmatamento, degradação e regeneração); o id leva o painel para não repetir entre T0 e T1
+function buildHatchPatternsSvg(panelKey: 't0' | 't1'): string {
+	return `<pattern id="pat-def-${panelKey}" width="2.4" height="2.4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="2.4" height="2.4" fill="#D32F2F" fill-opacity="0.35" />
+        <line x1="0" y1="0" x2="0" y2="2.4" stroke="#B71C1C" stroke-width="0.55" stroke-opacity="0.7" />
+      </pattern>
+      <pattern id="pat-deg-${panelKey}" width="2.2" height="2.2" patternUnits="userSpaceOnUse">
+        <rect width="2.2" height="2.2" fill="#F57C00" fill-opacity="0.30" />
+        <circle cx="1.1" cy="1.1" r="0.35" fill="#E65100" fill-opacity="0.7" />
+      </pattern>
+      <pattern id="pat-reg-${panelKey}" width="2.4" height="2.4" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+        <rect width="2.4" height="2.4" fill="#00C853" fill-opacity="0.30" />
+        <line x1="0" y1="0" x2="0" y2="2.4" stroke="#00E676" stroke-width="0.45" stroke-opacity="0.6" />
+      </pattern>`;
+}
+
+// Quadro de um dos dois mapas da carta (T0 ou T1): imagem, nuvens, vetores, grade UTM e moldura.
+// Só o T1 leva as feições detectadas e seus rótulos; o T0 mostra apenas o perímetro da AOI.
 export function renderMapPanelSvg(params: {
 	panelKey: 't0' | 't1';
 	frame: LockedCartographicFrame;
@@ -234,115 +378,20 @@ export function renderMapPanelSvg(params: {
 		gridGutterMm: gutter,
 		mapInnerWidthMm: innerW,
 		mapInnerHeightMm: innerH,
-		gridFontPt,
 	} = frame.layout;
 
 	const grid = computeUtmGridLines(frame);
 	const clipId = `clip-map-${panelKey}`;
-	const gridFontMm = ((gridFontPt * 25.4) / 72).toFixed(2);
-	const labelFontMm = ((6.0 * 25.4) / 72).toFixed(2);
-
 	const aoiPath = ringsGeoJsonToSvgPath(aoiGeoJson.coordinates, utmSrid, frame);
-	const aoiLocatorBracketsSvg = buildSmallAoiLocatorBracketsSvg(
-		aoiGeoJson.coordinates,
-		utmSrid,
-		frame,
-	);
+	const isT1 = panelKey === 't1';
 
-	// T1 renderiza vetores das feições ativas + até 15 rótulos P1..P15; T0 preserva apenas o perímetro da AOI
-	const featuresSvg =
-		panelKey === 't1'
-			? features
-					.map((feat) => {
-						const pathD = ringsGeoJsonToSvgPath(feat.geomGeoJson.coordinates, utmSrid, frame);
-						if (!pathD) return '';
-						const st = featureStyleAttributes(feat.featureClass, panelKey);
-						return `<path d="${pathD}" fill="${st.fill}" fill-rule="evenodd" stroke="${st.stroke}" stroke-width="${st.strokeWidthMm}" stroke-linejoin="round" />`;
-					})
-					.join('\n')
-			: '';
-
-	const labelsSvg =
-		panelKey === 't1'
-			? features
-					.slice(0, MAX_FEATURE_LABELS_ON_PLATE)
-					.map((feat) => {
-						const [lx, ly] = utmToPanelMm(feat.centroidUtmE, feat.centroidUtmN, frame);
-						return `<text x="${lx.toFixed(2)}" y="${ly.toFixed(2)}" text-anchor="middle" dominant-baseline="central" font-size="${labelFontMm}" font-weight="700" fill="#FFFFFF" stroke="#000000" stroke-width="0.5" paint-order="stroke fill">P${feat.featureSequence}</text>`;
-					})
-					.join('\n')
-			: '';
-
-	const crosshairsSvg = grid.eLines
-		.map((el) =>
-			grid.nLines
-				.map((nl) => {
-					const half = 1.5;
-					const x = el.posMm.toFixed(2);
-					const y = nl.posMm.toFixed(2);
-					return `
-            <line x1="${(el.posMm - half).toFixed(2)}" y1="${y}" x2="${(el.posMm + half).toFixed(2)}" y2="${y}" stroke="#0F172A" stroke-width="0.38" stroke-opacity="0.45" />
-            <line x1="${x}" y1="${(nl.posMm - half).toFixed(2)}" x2="${x}" y2="${(nl.posMm + half).toFixed(2)}" stroke="#0F172A" stroke-width="0.38" stroke-opacity="0.45" />
-            <line x1="${(el.posMm - half).toFixed(2)}" y1="${y}" x2="${(el.posMm + half).toFixed(2)}" y2="${y}" stroke="#FFFFFF" stroke-width="0.20" stroke-opacity="0.75" />
-            <line x1="${x}" y1="${(nl.posMm - half).toFixed(2)}" x2="${x}" y2="${(nl.posMm + half).toFixed(2)}" stroke="#FFFFFF" stroke-width="0.20" stroke-opacity="0.75" />
-          `;
-				})
-				.join(''),
-		)
-		.join('');
-
-	const tickLen = 2.0;
-	const bottomY = gutter + innerH;
-	const rightX = gutter + innerW;
-
-	const eastTicksAndLabelsSvg = grid.eLines
-		.map((el) => {
-			const x = el.posMm.toFixed(2);
-			const topTick = `<line x1="${x}" y1="${(gutter - tickLen).toFixed(2)}" x2="${x}" y2="${gutter.toFixed(2)}" stroke="#111827" stroke-width="0.22" />`;
-			const botTick = `<line x1="${x}" y1="${bottomY.toFixed(2)}" x2="${x}" y2="${(bottomY + tickLen).toFixed(2)}" stroke="#111827" stroke-width="0.22" />`;
-			if (!el.showLabel) {
-				return `${topTick}${botTick}`;
-			}
-			const topLbl = `<text x="${x}" y="${(gutter - tickLen - 1.1).toFixed(2)}" text-anchor="middle" font-size="${gridFontMm}" fill="#111827">${el.label}</text>`;
-			const botLbl = `<text x="${x}" y="${(bottomY + tickLen + 2.8).toFixed(2)}" text-anchor="middle" font-size="${gridFontMm}" fill="#111827">${el.label}</text>`;
-			return `${topTick}${botTick}${topLbl}${botLbl}`;
-		})
-		.join('\n');
-
-	const northTicksAndLabelsSvg = grid.nLines
-		.map((nl) => {
-			const y = nl.posMm.toFixed(2);
-			const leftTick = `<line x1="${(gutter - tickLen).toFixed(2)}" y1="${y}" x2="${gutter.toFixed(2)}" y2="${y}" stroke="#111827" stroke-width="0.22" />`;
-			const rightTick = `<line x1="${rightX.toFixed(2)}" y1="${y}" x2="${(rightX + tickLen).toFixed(2)}" y2="${y}" stroke="#111827" stroke-width="0.22" />`;
-			if (!nl.showLabel) {
-				return `${leftTick}${rightTick}`;
-			}
-			const leftLblX = (gutter - tickLen - 1.4).toFixed(2);
-			const rightLblX = (rightX + tickLen + 2.8).toFixed(2);
-			const leftLbl = `<text x="${leftLblX}" y="${y}" text-anchor="middle" transform="rotate(-90 ${leftLblX} ${y})" font-size="${gridFontMm}" fill="#111827">${nl.label}</text>`;
-			const rightLbl = `<text x="${rightLblX}" y="${y}" text-anchor="middle" transform="rotate(-90 ${rightLblX} ${y})" font-size="${gridFontMm}" fill="#111827">${nl.label}</text>`;
-			return `${leftTick}${rightTick}${leftLbl}${rightLbl}`;
-		})
-		.join('\n');
-
-	const { damageGeoJson, referencePoint } = params;
-	// Com o dano marcado, o contorno principal é o do dano e a AOI passa a limite do lote (tracejado)
-	const aoiOutlineSvg = damageGeoJson
-		? `<path d="${aoiPath}" fill="none" stroke="#000000" stroke-width="0.90" stroke-linejoin="round" />
-      <path d="${aoiPath}" fill="none" stroke="${LOT_COLOR}" stroke-width="0.50" stroke-dasharray="2.2 1.4" stroke-linejoin="round" />`
-		: `<path d="${aoiPath}" fill="none" stroke="#000000" stroke-width="0.90" stroke-linejoin="round" />
-      <path d="${aoiPath}" fill="none" stroke="#FFD600" stroke-width="0.45" stroke-linejoin="round" />`;
-	let annotationsSvg = '';
-	if (damageGeoJson) {
-		const damagePath = ringsGeoJsonToSvgPath(damageGeoJson.coordinates.flat(), utmSrid, frame);
-		annotationsSvg += `<path data-role="damage" d="${damagePath}" fill="none" stroke="#000000" stroke-width="1.05" stroke-linejoin="round" />
-      <path d="${damagePath}" fill="none" stroke="${DAMAGE_COLOR}" stroke-width="0.60" stroke-linejoin="round" />`;
-	}
-	if (referencePoint) {
-		const [re, rn] = projectCoords('EPSG:4674', `EPSG:${utmSrid}`, referencePoint[0], referencePoint[1]);
-		const [rx, ry] = utmToPanelMm(re, rn, frame);
-		annotationsSvg += `<circle data-role="reference-point" cx="${rx.toFixed(2)}" cy="${ry.toFixed(2)}" r="1.1" fill="${REFERENCE_COLOR}" stroke="#FFFFFF" stroke-width="0.35" />`;
-	}
+	const featuresSvg = isT1 ? buildFeaturePolygonsSvg(features, utmSrid, frame) : '';
+	const labelsSvg = isT1 ? buildFeatureLabelsSvg(features, frame) : '';
+	const aoiOutlineSvg = buildAoiOutlineSvg(aoiPath, Boolean(params.damageGeoJson));
+	const annotationsSvg = buildAnnotationsSvg(params.damageGeoJson, params.referencePoint, utmSrid, frame);
+	const aoiLocatorBracketsSvg = buildSmallAoiLocatorBracketsSvg(aoiGeoJson.coordinates, utmSrid, frame);
+	const crosshairsSvg = buildGridCrosshairsSvg(grid);
+	const ticksAndLabelsSvg = buildGridTicksAndLabelsSvg(grid, frame);
 
 	const cloudImageSvg = cloudOverlayDataUri
 		? `<image href="${cloudOverlayDataUri}" x="${gutter}" y="${gutter}" width="${innerW}" height="${innerH}" preserveAspectRatio="none" />`
@@ -353,18 +402,7 @@ export function renderMapPanelSvg(params: {
       <clipPath id="${clipId}">
         <rect x="${gutter}" y="${gutter}" width="${innerW}" height="${innerH}" />
       </clipPath>
-      <pattern id="pat-def-${panelKey}" width="2.4" height="2.4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-        <rect width="2.4" height="2.4" fill="#D32F2F" fill-opacity="0.35" />
-        <line x1="0" y1="0" x2="0" y2="2.4" stroke="#B71C1C" stroke-width="0.55" stroke-opacity="0.7" />
-      </pattern>
-      <pattern id="pat-deg-${panelKey}" width="2.2" height="2.2" patternUnits="userSpaceOnUse">
-        <rect width="2.2" height="2.2" fill="#F57C00" fill-opacity="0.30" />
-        <circle cx="1.1" cy="1.1" r="0.35" fill="#E65100" fill-opacity="0.7" />
-      </pattern>
-      <pattern id="pat-reg-${panelKey}" width="2.4" height="2.4" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
-        <rect width="2.4" height="2.4" fill="#00C853" fill-opacity="0.30" />
-        <line x1="0" y1="0" x2="0" y2="2.4" stroke="#00E676" stroke-width="0.45" stroke-opacity="0.6" />
-      </pattern>
+      ${buildHatchPatternsSvg(panelKey)}
     </defs>
 
     <rect x="0" y="0" width="${outerW}" height="${outerH}" fill="#FFFFFF" />
@@ -384,7 +422,6 @@ export function renderMapPanelSvg(params: {
     <rect x="${gutter}" y="${gutter}" width="${innerW}" height="${innerH}" fill="none" stroke="#111827" stroke-width="0.40" />
     <rect x="${(gutter - 0.6).toFixed(2)}" y="${(gutter - 0.6).toFixed(2)}" width="${(innerW + 1.2).toFixed(2)}" height="${(innerH + 1.2).toFixed(2)}" fill="none" stroke="#111827" stroke-width="0.20" />
 
-    ${eastTicksAndLabelsSvg}
-    ${northTicksAndLabelsSvg}
+    ${ticksAndLabelsSvg}
   </svg>`;
 }

@@ -68,6 +68,10 @@ class SeriesController {
 		return seriesExportService.listExports(request.params);
 	}
 
+	async listMainImageOptions(request: FastifyRequest) {
+		return seriesExportService.listMainImageOptions(request.params);
+	}
+
 	async downloadSeriesExport(request: FastifyRequest, reply: FastifyReply) {
 		const actor = assertAuthorizedUser(request.authUser, ['admin', 'analyst', 'auditor']);
 		assertRequiredParams(request.params, ['exportId']);

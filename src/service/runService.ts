@@ -1,6 +1,6 @@
 import { PassThrough, Readable } from 'node:stream';
 import type { RunStatus } from '../config/db/schema/enums.js';
-import { withTransaction } from '../config/dbConfig.js';
+import { type DbExecutor, withTransaction } from '../config/dbConfig.js';
 import { env } from '../config/env.js';
 import { logger } from '../config/loggerConfig.js';
 import auditRepository from '../repository/auditRepository.js';
@@ -37,11 +37,14 @@ import {
 	CaseIdParamsSchema,
 	type AoiPolygonGeoJson,
 } from '../utils/validation/caseValidation.js';
+import { findRingProblem } from '../utils/validation/geometryValidation.js';
 import {
 	CreateRunBodySchema,
 	type DetectedFeatureItem,
 	ListRunFeaturesQuerySchema,
 	ReviewFeatureBodySchema,
+	type DetectedFeaturePolygonGeoJson,
+	AdjustFeatureGeometryBodySchema,
 	RunEventsQuerySchema,
 	RunFeatureParamsSchema,
 	RunIdParamsSchema,
@@ -151,6 +154,9 @@ function mapFeatureRowToItem(row: {
 	reviewStatus: 'auto_detected' | 'confirmed' | 'dismissed_noise';
 	dismissalReason: string | null;
 	reviewedAt: Date | null;
+	originalGeomGeoJson: DetectedFeaturePolygonGeoJson | null;
+	originalAreaHa: string | null;
+	adjustedAt: Date | null;
 	createdAt: Date;
 	reviewerId: string | null;
 	reviewerFullName: string | null;
@@ -183,8 +189,56 @@ function mapFeatureRowToItem(row: {
 				}
 			: null,
 		reviewedAt: row.reviewedAt ? row.reviewedAt.toISOString() : null,
+		isAdjusted: row.originalAreaHa !== null,
+		originalAreaHa: row.originalAreaHa !== null ? Number(row.originalAreaHa) : null,
+		originalGeometry: row.originalGeomGeoJson,
+		adjustedAt: row.adjustedAt ? row.adjustedAt.toISOString() : null,
 		createdAt: row.createdAt.toISOString(),
 	};
+}
+
+// Trava a execução (FOR UPDATE) e confirma que ela ainda aceita revisão
+async function lockReviewableRun(runId: string, tx: DbExecutor): Promise<void> {
+	const lockedRun = await runRepository.lockRunForReview(runId, tx);
+	if (!lockedRun) {
+		throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Execução de análise não encontrada.');
+	}
+	if (lockedRun.status === 'frozen') {
+		throw new DomainError(
+			'ERR_RUN_FROZEN',
+			'A execução já foi congelada após emissão de pacote técnico e não aceita revisões.',
+		);
+	}
+	if (lockedRun.status !== 'ready_for_review') {
+		throw new DomainError('ERR_RUN_NOT_REVIEWABLE', `Revisão indisponível no estado atual ('${lockedRun.status}').`);
+	}
+}
+
+// Regras do polígono ajustado: anéis fechados, dentro do Brasil e sem vértices demais.
+// Buracos são aceitos porque o polígono detectado pode ter ilhas de mata no meio.
+function validateAdjustedPolygon(polygon: DetectedFeaturePolygonGeoJson): void {
+	const field = 'geomGeoJson.coordinates';
+	let vertices = 0;
+
+	if (polygon.coordinates.length === 0) {
+		throw geometryError(field, 'EMPTY_GEOMETRY', 'Informe o contorno do polígono.');
+	}
+
+	for (const [index, ring] of polygon.coordinates.entries()) {
+		const problem = findRingProblem(ring);
+		if (problem !== null) {
+			throw geometryError(`${field}[${index}]`, problem, 'Contorno inválido: confira se está fechado, com 3 vértices ou mais e dentro do Brasil.');
+		}
+		vertices += ring.length - 1;
+	}
+
+	if (vertices > env.MAX_AOI_VERTICES) {
+		throw geometryError(field, 'MAX_VERTICES_EXCEEDED', `O polígono tem ${vertices} vértices; o limite é ${env.MAX_AOI_VERTICES}. Simplifique o contorno.`);
+	}
+}
+
+function geometryError(field: string, reason: string, message: string): DomainError {
+	return new DomainError('ERR_INVALID_GEOMETRY', message, { invalidParams: [{ field, reason }] });
 }
 
 // Camada Service ("Segurança"): Zod estrito + Zero Trust sobre cenas STAC, limites operacionais, curadoria e SSE
@@ -695,46 +749,21 @@ export class RunService {
 		}
 
 		const updated = await withTransaction(async (tx) => {
-			const lockedRun = await runRepository.lockRunForReview(runId, tx);
-			if (!lockedRun) {
-				throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Execução de análise não encontrada.');
-			}
-
-			if (lockedRun.status === 'frozen') {
-				throw new DomainError(
-					'ERR_RUN_FROZEN',
-					'A execução já foi congelada após emissão de pacote técnico e não aceita revisões.',
-				);
-			}
-
-			if (lockedRun.status !== 'ready_for_review') {
-				throw new DomainError(
-					'ERR_RUN_NOT_REVIEWABLE',
-					`Revisão indisponível no estado atual ('${lockedRun.status}').`,
-				);
-			}
+			await lockReviewableRun(runId, tx);
 
 			const existingFeature = await runRepository.findFeatureByIdInRun(runId, featureId, tx);
 			if (!existingFeature) {
-				throw new DomainError(
-					'ERR_RESOURCE_NOT_FOUND',
-					'Feição detectada não encontrada para a execução informada.',
-				);
+				throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Feição detectada não encontrada para a execução informada.');
 			}
 
-			const finalReason =
-				body.reviewStatus === 'dismissed_noise' ? normalizedReason : null;
+			const finalReason = body.reviewStatus === 'dismissed_noise' ? normalizedReason : null;
 
-			const res = await runRepository.updateFeatureReviewAndRecalculateAreas(
-				{
-					runId,
-					featureId,
-					reviewStatus: body.reviewStatus,
-					dismissalReason: finalReason,
-					reviewedBy: actor.id,
-				},
+			await runRepository.updateFeatureReview(
+				{ runId, featureId, reviewStatus: body.reviewStatus, dismissalReason: finalReason, reviewedBy: actor.id },
 				tx,
 			);
+			const updatedSummary = await runRepository.recalculateRunAreas(runId, tx);
+			const featureRow = await runRepository.findFeatureRow(runId, featureId, tx);
 
 			await auditRepository.insert(
 				{
@@ -750,13 +779,78 @@ export class RunService {
 						previousStatus: existingFeature.reviewStatus,
 						newStatus: body.reviewStatus,
 						dismissalReason: finalReason,
-						updatedSummary: res.updatedSummary,
+						updatedSummary,
 					},
 				},
 				tx,
 			);
 
-			return res;
+			return { featureRow: featureRow!, updatedSummary };
+		});
+
+		return {
+			feature: mapFeatureRowToItem(updated.featureRow),
+			updatedSummary: updated.updatedSummary,
+		};
+	}
+
+	// Troca os vértices de um polígono detectado. geomGeoJson null desfaz o ajuste.
+	async adjustFeatureGeometry(
+		rawParams: unknown,
+		rawBody: unknown,
+		actor: AuthenticatedUser,
+		clientCtx: RequestClientContext,
+	) {
+		const { runId, featureId } = RunFeatureParamsSchema.parse(rawParams);
+		const { geomGeoJson } = AdjustFeatureGeometryBodySchema.parse(rawBody);
+
+		if (geomGeoJson !== null) {
+			validateAdjustedPolygon(geomGeoJson);
+		}
+		const geomText = geomGeoJson === null ? null : JSON.stringify(geomGeoJson);
+
+		const updated = await withTransaction(async (tx) => {
+			await lockReviewableRun(runId, tx);
+
+			const existingFeature = await runRepository.findFeatureRow(runId, featureId, tx);
+			if (!existingFeature) {
+				throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Feição detectada não encontrada para a execução informada.');
+			}
+
+			if (geomText !== null) {
+				const evaluation = await runRepository.evaluateFeatureGeometry(runId, geomText, tx);
+				if (!evaluation.isValid) {
+					throw geometryError('geomGeoJson', 'INVALID_POSTGIS_TOPOLOGY', `Contorno inválido (linhas cruzadas): ${evaluation.validReason}.`);
+				}
+				if (!evaluation.touchesAoi) {
+					throw geometryError('geomGeoJson', 'OUTSIDE_AOI', 'O polígono ajustado não toca o limite do lote.');
+				}
+			}
+
+			await runRepository.updateFeatureGeometry({ runId, featureId, geomGeoJson: geomText, adjustedBy: actor.id }, tx);
+			const updatedSummary = await runRepository.recalculateRunAreas(runId, tx);
+			const featureRow = (await runRepository.findFeatureRow(runId, featureId, tx))!;
+
+			await auditRepository.insert(
+				{
+					actorUserId: actor.id,
+					action: 'feature_geometry_adjusted',
+					entityType: 'detected_feature',
+					entityId: featureId,
+					ipAddress: clientCtx.ipAddress,
+					userAgent: clientCtx.userAgent,
+					correlationId: clientCtx.correlationId,
+					metadata: {
+						runId,
+						restoredOriginal: geomText === null,
+						previousAreaHa: Number(existingFeature.areaHa),
+						newAreaHa: Number(featureRow.areaHa),
+					},
+				},
+				tx,
+			);
+
+			return { featureRow, updatedSummary };
 		});
 
 		return {

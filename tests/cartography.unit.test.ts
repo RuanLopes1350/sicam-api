@@ -10,6 +10,7 @@ import {
 	composeWaybackUtmFramePngDataUri,
 	computeGraphicScaleBar,
 	computeLockedCartographicFrame,
+	MIN_SERIES_SCALE_DENOMINATOR,
 	computeUtmGridLines,
 	escapeHtmlStrict,
 	formatAreaPtBr,
@@ -53,6 +54,21 @@ function makeUtmBoxAoi(
 		coordinates: [[p1, p2, p3, p4, p1]],
 	};
 }
+
+describe('Escala das folhas da série', () => {
+	it('um lote pequeno usa o piso de 1:10.000, e não o 1:25.000 da carta avulsa', () => {
+		const smallLot: [number, number, number, number] = [800000, 8590000, 800300, 8590300];
+
+		expect(computeLockedCartographicFrame(smallLot, 'A4').scaleDenominator).toBe(25_000);
+		expect(computeLockedCartographicFrame(smallLot, 'A4', MIN_SERIES_SCALE_DENOMINATOR).scaleDenominator).toBe(10_000);
+	});
+
+	it('um lote grande mantém a escala que ele pede, acima do piso', () => {
+		const bigLot: [number, number, number, number] = [780000, 8570000, 815000, 8595000];
+
+		expect(computeLockedCartographicFrame(bigLot, 'A4', MIN_SERIES_SCALE_DENOMINATOR).scaleDenominator).toBeGreaterThan(100_000);
+	});
+});
 
 describe('Task API-09 - Motor Cartográfico A4/A3 (300 DPI) - Testes Unitários', () => {
 	describe('1. Sistema de Medidas Físicas e Escala Cartográfica Travada', () => {
@@ -105,6 +121,19 @@ describe('Task API-09 - Motor Cartográfico A4/A3 (300 DPI) - Testes Unitários'
 				features: [],
 			});
 			expect(smallSvg).toContain('data-role="aoi-locator-brackets"');
+
+			// Anel com menos de 3 pontos não vira desenho (nem na AOI, nem nas feições), e a AOI sem anel não ganha cantoneiras
+			const degenerate = { type: 'Polygon', coordinates: [[[-60, -12], [-60.001, -12]]] } as never;
+			const degenerateSvg = renderMapPanelSvg({
+				panelKey: 't1',
+				frame: frameSmallA3,
+				utmSrid: 31980,
+				rgbDataUri: 'data:image/png;base64,',
+				aoiGeoJson: degenerate,
+				features: [{ featureClass: 'deforestation', geomGeoJson: degenerate, centroidUtmE: 812750, centroidUtmN: 8593590 }] as never,
+			});
+			expect(degenerateSvg).not.toContain('data-role="aoi-locator-brackets"');
+			expect(degenerateSvg).not.toContain('fill-rule="evenodd"');
 
 			// Formatadores geodésicos
 			expect(formatScaleRatio(25000)).toBe('1:25.000');

@@ -1,3 +1,5 @@
+import { legalRepository, type LegalCrossing } from './legalRepository.js';
+import type { MapLine } from '../utils/geo/cartography/mapOverlays.js';
 import { and, asc, desc, eq, ne, sql } from 'drizzle-orm';
 import { type DbExecutor, getDb } from '../config/dbConfig.js';
 import { rasterAssets } from '../config/db/schema/artifacts.js';
@@ -54,6 +56,8 @@ export interface CartographyRunBundle {
 		centroidUtm: [number, number];
 	} | null;
 	referencePoint: { lonLat: [number, number]; utm: [number, number] } | null;
+	// Ausente ou null quando nenhuma base legal foi importada
+	legalCrossing?: LegalCrossing | null;
 	t0Provider: StacProvider;
 	t0Collection: string;
 	t0ItemIds: string[];
@@ -90,6 +94,8 @@ export interface CartographyRunBundle {
 		areaHa: number;
 		centroidUtmE: number;
 		centroidUtmN: number;
+		// true quando os vértices foram ajustados à mão
+		isAdjusted?: boolean;
 	}>;
 	rastersByType: Partial<
 		Record<
@@ -115,7 +121,38 @@ export interface CartographyRunBundle {
 }
 
 // Camada Repository ("Estoquista"): consultas PostGIS consolidadas para montagem da Carta-Imagem A4/A3
+type BoundaryGeoJson =
+	| { type: 'LineString'; coordinates: MapLine }
+	| { type: 'MultiLineString'; coordinates: MapLine[] }
+	| { type: 'GeometryCollection' };
+
+// A interseção pode devolver uma linha, várias, ou nada aproveitável (quando só toca o canto)
+function toLines(geometry: BoundaryGeoJson): MapLine[] {
+	if (geometry.type === 'LineString') {
+		return geometry.coordinates.length > 1 ? [geometry.coordinates] : [];
+	}
+	return geometry.type === 'MultiLineString' ? geometry.coordinates : [];
+}
+
 export class CartographyRepository {
+	// Trechos do limite dos municípios que passam dentro do retângulo [oeste, sul, leste, norte] em graus.
+	// Usa a geometria completa: a simplificada é grosseira demais para a escala do mapa principal.
+	async findMunicipalBoundaryLines(bbox: [number, number, number, number], db: DbExecutor = getDb()) {
+		try {
+			const [west, south, east, north] = bbox;
+			const envelope = sql`ST_MakeEnvelope(${west}, ${south}, ${east}, ${north}, 4674)`;
+			const rows = await db
+				.select({
+					geom: sql<BoundaryGeoJson>`(ST_AsGeoJSON(ST_Intersection(ST_Boundary(${ibgeMunicipalities.geom4674}), ${envelope}), 7)::jsonb - 'crs')`,
+				})
+				.from(ibgeMunicipalities)
+				.where(sql`${ibgeMunicipalities.geom4674} && ${envelope}`);
+			return rows.flatMap((row) => toLines(row.geom));
+		} catch (error) {
+			throw parseDatabaseError(error, 'CartographyRepository.findMunicipalBoundaryLines');
+		}
+	}
+
 	async findCartographyRunBundle(
 		runId: string,
 		db: DbExecutor = getDb(),
@@ -211,6 +248,7 @@ export class CartographyRepository {
 						areaHa: detectedFeatures.areaHa,
 						centroidUtmE: detectedFeatures.centroidUtmE,
 						centroidUtmN: detectedFeatures.centroidUtmN,
+						originalAreaHa: detectedFeatures.originalAreaHa,
 					})
 					.from(detectedFeatures)
 					.where(
@@ -255,11 +293,18 @@ export class CartographyRepository {
 				};
 			}
 
+			const legalCrossing = await legalRepository.findCrossing({
+				aoiGeoJson: runHeader.aoiGeoJson,
+				damageGeoJson: runHeader.damageGeoJson ?? null,
+				utmSrid: runHeader.utmSrid,
+			});
+
 			return {
 				runId: runHeader.runId,
 				caseId: runHeader.caseId,
 				version: runHeader.version,
 				status: runHeader.status,
+				legalCrossing,
 				protocolCode: runHeader.protocolCode,
 				externalRef: runHeader.externalRef,
 				title: runHeader.title,
@@ -336,6 +381,7 @@ export class CartographyRepository {
 					areaHa: Number(f.areaHa),
 					centroidUtmE: Number(f.centroidUtmE),
 					centroidUtmN: Number(f.centroidUtmN),
+					isAdjusted: f.originalAreaHa !== null,
 				})),
 				rastersByType,
 				ibgeInset: {

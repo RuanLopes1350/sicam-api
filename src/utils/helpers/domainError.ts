@@ -55,6 +55,11 @@ export const ERROR_CATALOG = {
 		slug: 'invalid-geometry',
 		title: 'Geometria da área de interesse inválida',
 	},
+	ERR_EMISSION_BLOCKED: {
+		status: 422,
+		slug: 'emission-blocked',
+		title: 'A carta ainda não pode ser emitida',
+	},
 	ERR_AOI_AREA_OUT_OF_BOUNDS: {
 		status: 422,
 		slug: 'aoi-area-out-of-bounds',

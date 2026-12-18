@@ -6,3 +6,7 @@ dist/
 *.log
 coverage/
 .DS_Store
+# Chaves e senhas próprias da máquina do Batalhão
+infra/seaweedfs/s3.local.json
+backups/
+restauracao_arquivos/

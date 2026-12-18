@@ -1,0 +1,197 @@
+import { randomUUID } from 'node:crypto';
+import sharp from 'sharp';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { closeS3, ensurePrivateBucket } from '../src/config/s3Config.js';
+import { buildCbersFrameRequest, CbersImageService } from '../src/service/cbersImageService.js';
+import { buildHighResImages, type HighResDependencies, type HighResInput } from '../src/service/seriesHighResImages.js';
+import { buildFakeGeoTiff, FAKE_TCI_HREF, fakeCbersFetch } from './helpers/fakeCbers.js';
+
+// Cena fictícia de 400 m x 400 m, toda verde
+const image = buildFakeGeoTiff({
+	originX: 812_000,
+	originY: 8_594_000,
+	pixelSizeM: 2,
+	width: 200,
+	height: 200,
+	epsg: 32720,
+	color: () => [10, 200, 10],
+});
+
+const utmSrid = 31980;
+const insideScene: [number, number, number, number] = [812_000, 8_593_600, 812_400, 8_594_000];
+
+// Identificadores novos a cada execução, para o cache de uma rodada não valer na seguinte
+const run = randomUUID().slice(0, 8);
+const feature = (name: string, date: string) => ({
+	id: `${name}-${run}`,
+	properties: { datetime: `${date}T00:00:00Z` },
+	assets: { tci: { href: FAKE_TCI_HREF } },
+});
+const features = [feature('janeiro', '2024-01-10'), feature('julho', '2024-07-10')];
+
+function service(fetch = fakeCbersFetch({ features, image })) {
+	const cbers = new CbersImageService();
+	cbers.setFetchForTesting(fetch);
+	return cbers;
+}
+
+beforeAll(async () => {
+	await ensurePrivateBucket();
+});
+
+afterAll(async () => {
+	await closeS3();
+});
+
+describe('tamanho do recorte CBERS', () => {
+	it('usa 2 m por pixel, limita o lado maior e tem um mínimo', () => {
+		expect(buildCbersFrameRequest(utmSrid, insideScene)).toMatchObject({ widthPx: 200, heightPx: 200 });
+		expect(buildCbersFrameRequest(utmSrid, [0, 0, 10_000, 5_000])).toMatchObject({ widthPx: 2048, heightPx: 1024 });
+		expect(buildCbersFrameRequest(utmSrid, [0, 0, 20, 20])).toMatchObject({ widthPx: 64, heightPx: 64 });
+	});
+});
+
+describe('escolha da imagem CBERS', () => {
+	const request = buildCbersFrameRequest(utmSrid, insideScene);
+
+	it('fica desligada nos testes até receber um servidor simulado, e quando se pede Sentinel', async () => {
+		const off = new CbersImageService();
+		expect(off.isEnabled()).toBe(false);
+		expect(await off.findImage({ choice: 'auto', request, targetDate: '2024-07-01' })).toBeNull();
+		expect(await off.listOptions({ request, targetDate: '2024-07-01' })).toEqual([]);
+		expect(await service().findImage({ choice: 'sentinel', request, targetDate: '2024-07-01' })).toBeNull();
+	});
+
+	it('escolhe a cena mais próxima da data e reaproveita o recorte guardado', async () => {
+		const fetch = fakeCbersFetch({ features, image });
+		const cbers = service(fetch);
+
+		const first = await cbers.findImage({ choice: 'auto', request, targetDate: '2024-07-01' });
+		expect(first!.sceneId).toBe(`julho-${run}`);
+		expect((await sharp(first!.png).metadata()).width).toBe(200);
+
+		const reads = fetch.requests.filter((url) => url.endsWith('.tif')).length;
+		const second = await cbers.findImage({ choice: 'auto', request, targetDate: '2024-07-01' });
+		expect(second!.png.equals(first!.png)).toBe(true);
+		expect(fetch.requests.filter((url) => url.endsWith('.tif'))).toHaveLength(reads);
+	});
+
+	it('respeita a cena escolhida pelo analista', async () => {
+		const chosen = await service().findImage({ choice: `janeiro-${run}`, request, targetDate: '2024-07-01' });
+		expect(chosen!.acquiredAt).toBe('2024-01-10');
+		expect(await service().findImage({ choice: 'cena-que-nao-existe', request, targetDate: '2024-07-01' })).toBeNull();
+	});
+
+	it('não usa cena que deixe buraco no mapa, mas a mostra nas miniaturas', async () => {
+		const partly = buildCbersFrameRequest(utmSrid, [811_800, 8_593_600, 812_200, 8_594_000]);
+
+		expect(await service().findImage({ choice: 'auto', request: partly, targetDate: '2024-07-01' })).toBeNull();
+		const options = await service().listOptions({ request: partly, targetDate: '2024-07-01' });
+		expect(options.map((option) => Math.round(option.validPct))).toEqual([50, 50]);
+	});
+
+	it('falha de rede não derruba a exportação', async () => {
+		const down = fakeCbersFetch({ searchStatus: 400 });
+		expect(await service(down).findImage({ choice: 'auto', request, targetDate: '2024-07-01' })).toBeNull();
+		// arquivo ilegível: a busca funciona, a leitura de cada miniatura falha
+		const broken = fakeCbersFetch({ features: [feature('quebrada', '2024-05-05')], image: new ArrayBuffer(16) });
+		expect(await service(broken).listOptions({ request, targetDate: '2024-07-01' })).toEqual([]);
+	});
+});
+
+describe('imagens avulsas de alta resolução', () => {
+	const input: HighResInput = {
+		years: [2024],
+		dateOfYear: (year) => `${year}-07-01`,
+		frame: { bboxUtm: insideScene, widthPx: 40, heightPx: 40, utmSrid, upscale: 1, crop: { left: 0, top: 0, width: 40, height: 40 } },
+		utmSrid,
+		aoiRings: [],
+		aoiCenterLonLat: [-60.1, -12.7],
+		useWayback: true,
+	};
+	const vintage = {
+		releaseNum: 1,
+		itemId: 'i',
+		itemTitle: 't',
+		releaseDate: '2024-06-01',
+		captureDate: null,
+		effectiveDate: 'sem data',
+		resolutionM: 0.5,
+		providerLabel: 'Teste',
+		maxZoom: 18,
+		tileUrlTemplate: 'x',
+	};
+	const png = (width: number, height: number) =>
+		sharp({ create: { width, height, channels: 3, background: '#123456' } }).png().toBuffer();
+
+	function waybackDeps(changes: Partial<HighResDependencies> = {}): HighResDependencies {
+		return {
+			cbers: new CbersImageService(),
+			discoverWayback: async () => ({ maxZoom: 18, vintages: [vintage] }),
+			composeWayback: async (params) => ({ buffer: await png(params.targetWidthPx, params.targetHeightPx), zoom: params.maxZoom }),
+			...changes,
+		};
+	}
+
+	it('prefere o CBERS e nem consulta o Wayback', async () => {
+		const result = await buildHighResImages(input, waybackDeps({
+			cbers: service(),
+			discoverWayback: async () => {
+				throw new Error('não deveria ser chamado');
+			},
+		}));
+
+		expect(result.items[0]).toMatchObject({ year: 2024, source: 'CBERS-4A/WPM 2 m (INPE)' });
+		expect(result.files.map((file) => file.path)).toEqual([
+			'anos/2024/2024_alta_resolucao.jpg',
+			'anos/2024/2024_alta_resolucao.jgw',
+			'anos/2024/2024_alta_resolucao_mascara_aoi.jpg',
+			'anos/2024/2024_alta_resolucao_mascara_aoi.jgw',
+		]);
+		expect(result.notes).toEqual([]);
+	});
+
+	it('sem CBERS usa o Wayback, tentando um zoom menor quando o primeiro falha', async () => {
+		const result = await buildHighResImages(input, waybackDeps({
+			composeWayback: async (params) => {
+				if (params.maxZoom === 18) throw new Error('tile ausente');
+				return { buffer: await png(params.targetWidthPx, params.targetHeightPx), zoom: params.maxZoom };
+			},
+		}));
+
+		expect(result.items[0]).toMatchObject({ source: 'Esri Wayback (World Imagery)', tileZoom: 17 });
+	});
+
+	it('usa a data efetiva da imagem quando ela é válida', async () => {
+		const result = await buildHighResImages(input, waybackDeps({
+			discoverWayback: async () => ({ maxZoom: 18, vintages: [{ ...vintage, effectiveDate: '2024-07-02' }] }),
+		}));
+
+		expect(result.items[0]).toMatchObject({ source: 'Esri Wayback (World Imagery)' });
+	});
+
+	it('explica quando não há imagem próxima, quando os tiles falham e quando o catálogo cai', async () => {
+		const far = await buildHighResImages({ ...input, years: [2019] }, waybackDeps());
+		expect(far.notes[0]).toContain('2019: sem imagem');
+
+		const noTiles = await buildHighResImages(input, waybackDeps({
+			composeWayback: async () => {
+				throw new Error('fora do ar');
+			},
+		}));
+		expect(noTiles.notes[0]).toContain('falha ao baixar os tiles');
+
+		const noCatalog = await buildHighResImages({ ...input, years: [2023, 2024] }, waybackDeps({
+			discoverWayback: async () => {
+				throw new Error('fora do ar');
+			},
+		}));
+		expect(noCatalog.notes).toEqual(['Imagens de alta resolução indisponíveis (catálogo Wayback fora do ar).']);
+	});
+
+	it('com o Wayback desligado não inventa imagem', async () => {
+		const result = await buildHighResImages({ ...input, useWayback: false }, waybackDeps());
+
+		expect(result).toEqual({ files: [], items: [], notes: [] });
+	});
+});

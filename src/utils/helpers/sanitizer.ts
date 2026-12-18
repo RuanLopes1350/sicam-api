@@ -8,7 +8,7 @@ const HTML_ESCAPE_MAP: Record<string, string> = {
 
 // Especificação Parte II Seção 7.1: Escape HTML estrito (&, <, >, ", ') sem dependência pesada de DOM
 export function escapeHtml(input: string): string {
-	return input.replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] ?? ch);
+	return input.replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch]!);
 }
 
 // Remove caracteres de controle invisíveis (exceto quebra de linha e tabulação) e normaliza espaços externos

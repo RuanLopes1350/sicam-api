@@ -17,6 +17,157 @@ export interface CartographyExportWorkerOptions {
 	concurrency?: number;
 }
 
+type TechnicalPackage = Awaited<ReturnType<typeof buildRunTechnicalPackage>>;
+type StoredObject = Awaited<ReturnType<typeof storageRepository.putPrivateObject>>;
+
+// Guarda o PDF e o ZIP prontos no armazenamento privado, os dois ao mesmo tempo
+async function storePackageFiles(pkg: TechnicalPackage, runId: string) {
+	const pdfKey = storageRepository.buildExportPdfStorageKey(
+		pkg.bundle.caseId,
+		runId,
+		pkg.bundle.protocolCode,
+		pkg.bundle.version,
+	);
+	const zipKey = storageRepository.buildExportZipStorageKey(
+		pkg.bundle.caseId,
+		runId,
+		pkg.bundle.protocolCode,
+		pkg.bundle.version,
+	);
+
+	const [storedPdf, storedZip] = await Promise.all([
+		storageRepository.putPrivateObject({
+			key: pdfKey,
+			body: pkg.pdfBuffer,
+			contentType: 'application/pdf',
+			sha256Hex: pkg.pdfSha256,
+			metadata: {
+				caseId: pkg.bundle.caseId,
+				runId,
+				artifact: 'pdf',
+				protocolCode: pkg.bundle.protocolCode,
+				version: String(pkg.bundle.version),
+			},
+		}),
+		storageRepository.putPrivateObject({
+			key: zipKey,
+			body: pkg.zipBuffer,
+			contentType: 'application/zip',
+			sha256Hex: pkg.zipSha256,
+			metadata: {
+				caseId: pkg.bundle.caseId,
+				runId,
+				artifact: 'zip',
+				protocolCode: pkg.bundle.protocolCode,
+				version: String(pkg.bundle.version),
+			},
+		}),
+	]);
+	return { storedPdf, storedZip };
+}
+
+interface PersistAndFreezeInput {
+	pkg: TechnicalPackage;
+	runId: string;
+	paperFormat: CartographyExportJobPayload['paperFormat'];
+	observations: CartographyExportJobPayload['observations'];
+	issuerId: string;
+	correlationId: string;
+	storedPdf: StoredObject;
+	storedZip: StoredObject;
+}
+
+// Numa transação só: registra a emissão, congela a execução (FROZEN) e grava a auditoria
+async function persistAndFreeze(input: PersistAndFreezeInput) {
+	const { pkg, runId, paperFormat, observations, issuerId, correlationId, storedPdf, storedZip } = input;
+	return withTransaction(async (tx) => {
+		const createdPkg = await exportRepository.persistExportAndFreezeRunInTransaction(
+			{
+				runId,
+				paperFormat,
+				cartographicScale: pkg.cartographicScale,
+				observations,
+				storageBucket: storedZip.bucket,
+				pdfStorageKey: storedPdf.key,
+				pdfSizeBytes: pkg.pdfSizeBytes,
+				pdfSha256: pkg.pdfSha256,
+				zipStorageKey: storedZip.key,
+				zipSizeBytes: pkg.zipSizeBytes,
+				zipSha256: pkg.zipSha256,
+				auditManifest: pkg.auditManifest as unknown as Record<string, unknown>,
+				generatedBy: issuerId,
+				generatedAt: pkg.emittedAt,
+			},
+			tx,
+		);
+
+		await auditRepository.insert(
+			{
+				actorUserId: issuerId,
+				action: 'export_generated',
+				entityType: 'export_package',
+				entityId: createdPkg.id,
+				correlationId,
+				metadata: {
+					runId,
+					caseId: pkg.bundle.caseId,
+					protocolCode: pkg.bundle.protocolCode,
+					runVersion: pkg.bundle.version,
+					paperFormat,
+					cartographicScale: pkg.cartographicScale,
+					pdfSha256: pkg.pdfSha256,
+					zipSha256: pkg.zipSha256,
+					datasetFingerprintSha256: pkg.datasetFingerprintSha256,
+					fileCount: pkg.fileCount,
+				},
+			},
+			tx,
+		);
+
+		return createdPkg;
+	});
+}
+
+// Decide se a falha é definitiva (erro 4xx do domínio ou última tentativa) e, se for,
+// devolve a execução para "pronta para revisão" e avisa quem acompanha.
+async function handleExportFailure(job: Job<CartographyExportJobPayload>, err: unknown) {
+	const { runId } = job.data;
+	const isDomain4xx =
+		err instanceof DomainError && err.statusCode >= 400 && err.statusCode < 500;
+	const errorCode =
+		err instanceof DomainError ? err.errorCode : 'ERR_INTERNAL_SERVER_ERROR';
+	const safeMessage =
+		err instanceof DomainError
+			? err.message
+			: 'Falha transitória na geração do pacote cartográfico e PDF 300 DPI.';
+
+	const maxAttempts = job.opts.attempts ?? 1;
+	const isFinalAttempt = isDomain4xx || job.attemptsMade + 1 >= maxAttempts;
+
+	logger.error(
+		{
+			runId,
+			attempt: job.attemptsMade + 1,
+			maxAttempts,
+			isFinalAttempt,
+			errorCode,
+			err,
+		},
+		'Erro ao processar job cartography-export',
+	);
+
+	if (isFinalAttempt) {
+		await exportRepository.revertRunFromExportingToReview(runId, errorCode, safeMessage);
+		await runEventsRepository.publishEvent(runId, 'export.failed', {
+			runId,
+			status: 'ready_for_review',
+			errorCode,
+			message: safeMessage,
+		});
+	}
+	return { isDomain4xx, safeMessage };
+}
+
 export async function processCartographyExportJob(
 	job: Job<CartographyExportJobPayload>,
 ): Promise<void> {
@@ -83,94 +234,9 @@ export async function processCartographyExportJob(
 			},
 		});
 
-		const pdfKey = storageRepository.buildExportPdfStorageKey(
-			pkg.bundle.caseId,
-			runId,
-			pkg.bundle.protocolCode,
-			pkg.bundle.version,
-		);
-		const zipKey = storageRepository.buildExportZipStorageKey(
-			pkg.bundle.caseId,
-			runId,
-			pkg.bundle.protocolCode,
-			pkg.bundle.version,
-		);
+		const { storedPdf, storedZip } = await storePackageFiles(pkg, runId);
 
-		const [storedPdf, storedZip] = await Promise.all([
-			storageRepository.putPrivateObject({
-				key: pdfKey,
-				body: pkg.pdfBuffer,
-				contentType: 'application/pdf',
-				sha256Hex: pkg.pdfSha256,
-				metadata: {
-					caseId: pkg.bundle.caseId,
-					runId,
-					artifact: 'pdf',
-					protocolCode: pkg.bundle.protocolCode,
-					version: String(pkg.bundle.version),
-				},
-			}),
-			storageRepository.putPrivateObject({
-				key: zipKey,
-				body: pkg.zipBuffer,
-				contentType: 'application/zip',
-				sha256Hex: pkg.zipSha256,
-				metadata: {
-					caseId: pkg.bundle.caseId,
-					runId,
-					artifact: 'zip',
-					protocolCode: pkg.bundle.protocolCode,
-					version: String(pkg.bundle.version),
-				},
-			}),
-		]);
-
-		const persisted = await withTransaction(async (tx) => {
-			const createdPkg = await exportRepository.persistExportAndFreezeRunInTransaction(
-				{
-					runId,
-					paperFormat,
-					cartographicScale: pkg.cartographicScale,
-					observations,
-					storageBucket: storedZip.bucket,
-					pdfStorageKey: storedPdf.key,
-					pdfSizeBytes: pkg.pdfSizeBytes,
-					pdfSha256: pkg.pdfSha256,
-					zipStorageKey: storedZip.key,
-					zipSizeBytes: pkg.zipSizeBytes,
-					zipSha256: pkg.zipSha256,
-					auditManifest: pkg.auditManifest as unknown as Record<string, unknown>,
-					generatedBy: issuer.id,
-					generatedAt: pkg.emittedAt,
-				},
-				tx,
-			);
-
-			await auditRepository.insert(
-				{
-					actorUserId: issuer.id,
-					action: 'export_generated',
-					entityType: 'export_package',
-					entityId: createdPkg.id,
-					correlationId,
-					metadata: {
-						runId,
-						caseId: pkg.bundle.caseId,
-						protocolCode: pkg.bundle.protocolCode,
-						runVersion: pkg.bundle.version,
-						paperFormat,
-						cartographicScale: pkg.cartographicScale,
-						pdfSha256: pkg.pdfSha256,
-						zipSha256: pkg.zipSha256,
-						datasetFingerprintSha256: pkg.datasetFingerprintSha256,
-						fileCount: pkg.fileCount,
-					},
-				},
-				tx,
-			);
-
-			return createdPkg;
-		});
+		const persisted = await persistAndFreeze({ pkg, runId, paperFormat, observations, issuerId: issuer.id, correlationId, storedPdf, storedZip });
 
 		await runEventsRepository.publishEvent(runId, 'export.frozen', {
 			runId,
@@ -181,39 +247,7 @@ export async function processCartographyExportJob(
 			zipSha256: pkg.zipSha256,
 		});
 	} catch (err) {
-		const isDomain4xx =
-			err instanceof DomainError && err.statusCode >= 400 && err.statusCode < 500;
-		const errorCode =
-			err instanceof DomainError ? err.errorCode : 'ERR_INTERNAL_SERVER_ERROR';
-		const safeMessage =
-			err instanceof DomainError
-				? err.message
-				: 'Falha transitória na geração do pacote cartográfico e PDF 300 DPI.';
-
-		const maxAttempts = job.opts.attempts ?? 1;
-		const isFinalAttempt = isDomain4xx || job.attemptsMade + 1 >= maxAttempts;
-
-		logger.error(
-			{
-				runId,
-				attempt: job.attemptsMade + 1,
-				maxAttempts,
-				isFinalAttempt,
-				errorCode,
-				err,
-			},
-			'Erro ao processar job cartography-export',
-		);
-
-		if (isFinalAttempt) {
-			await exportRepository.revertRunFromExportingToReview(runId, errorCode, safeMessage);
-			await runEventsRepository.publishEvent(runId, 'export.failed', {
-				runId,
-				status: 'ready_for_review',
-				errorCode,
-				message: safeMessage,
-			});
-		}
+		const { isDomain4xx, safeMessage } = await handleExportFailure(job, err);
 
 		if (isDomain4xx) {
 			throw new UnrecoverableError(safeMessage);

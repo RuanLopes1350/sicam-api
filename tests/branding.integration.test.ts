@@ -3,10 +3,10 @@ import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { closeDb, getPool } from '../src/config/dbConfig.js';
-import { runMigrations } from '../src/config/db/migrate.js';
+import { runMigrations } from '../src/config/db/runMigrations.js';
 import { closeRedis } from '../src/config/redisConfig.js';
 import { closeS3 } from '../src/config/s3Config.js';
-import { runSeed } from '../src/seeds/index.js';
+import { runSeed } from '../src/seeds/seedOperators.js';
 import brandingService from '../src/service/brandingService.js';
 import { brandHeaderHtml } from '../src/utils/geo/cartography/brand.js';
 

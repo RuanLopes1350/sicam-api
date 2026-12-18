@@ -38,7 +38,21 @@ describe('Pranchas da série cabem na folha A4', () => {
 		const sheets = [
 			buildYearSheet(common, { year: 2026, sensor: 'Sentinel-2 L2A (AWS Earth Search)', acquiredAt: '2026-09-15', cloudPct: 0, forestCoverPct: 79, role: 'Referência' }, panel),
 			buildComparisonSheet(common, { fromYear: 2023, toYear: 2024, fromDate: '2023-07-21', toDate: '2024-08-14', deforestationHa: 1, degradationHa: 1, regrowthHa: 1, cloudMaskedHa: 0, featureClasses: ['deforestation', 'degradation', 'regrowth'] }, panel),
-			buildMainSheet(common, { mapSvg: '<svg></svg>', sketchSvg: '<svg width="76mm" height="76mm"></svg>', roadsAvailable: true, referenceLabel: 'Imagem de referência', findings: [['Resultado', 'Mata encontrada: desmate localizado no período'], ['Período do desmate', 'entre 2022 e 2023'], ['Hoje sem mata', '1,44 ha'], ['Já sem mata em 2008', '1,00 ha'], ['Desmatado depois', '0,44 ha']] }),
+			buildMainSheet(common, {
+				mapSvg: '<svg></svg>',
+				sketchSvg: '<svg width="76mm" height="76mm"></svg>',
+				roadsAvailable: true,
+				referenceLabel: 'Imagem de referência',
+				outcomeLabel: 'Mata encontrada: desmate localizado no período',
+				// pior caso: todas as linhas da análise automática preenchidas
+				automaticAreas: {
+					referenceDate: '15/09/2026',
+					clearedNow: { areaHa: 1234.56, percentOfLot: 87.6 },
+					suppression: { fromDate: '21/07/2023', toDate: '14/08/2024', areaHa: 987.65 },
+					anchor: { year: 2008, imageDate: '18/07/2008', consolidatedHa: 1000, afterCutoffHa: 234.56 },
+					history: { sinceYear: 2016, suppressedHa: 1111.11, regrowthHa: 222.22 },
+				},
+			}),
 		];
 		const browser = await chromium.launch();
 		try {

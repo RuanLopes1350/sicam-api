@@ -10,6 +10,7 @@ import {
 	CreateRunHeadersSchema,
 	ListRunFeaturesQuerySchema,
 	ReviewFeatureBodySchema,
+	AdjustFeatureGeometryBodySchema,
 	ReviewFeatureResponseSchema,
 	RunDetailResponseSchema,
 	RunEventsQuerySchema,
@@ -138,6 +139,31 @@ export const runRoutes: FastifyPluginAsyncZod = async (app) => {
 			},
 		},
 		runController.reviewFeature.bind(runController),
+	);
+
+	app.put(
+		'/runs/:runId/features/:featureId/geometry',
+		{
+			config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+			preHandler: [requireAuth(['analyst'])],
+			schema: {
+				tags: ['Runs'],
+				summary:
+					'Ajusta os vértices de um polígono detectado, guardando o original (geomGeoJson null desfaz o ajuste)',
+				params: RunFeatureParamsSchema,
+				body: AdjustFeatureGeometryBodySchema,
+				response: {
+					200: ReviewFeatureResponseSchema,
+					400: ProblemDetailsSchema,
+					401: ProblemDetailsSchema,
+					403: ProblemDetailsSchema,
+					404: ProblemDetailsSchema,
+					409: ProblemDetailsSchema,
+					422: ProblemDetailsSchema,
+				},
+			},
+		},
+		runController.adjustFeatureGeometry.bind(runController),
 	);
 
 	app.get(

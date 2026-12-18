@@ -179,6 +179,15 @@ describe('Task API-10 - Exporters CSV/GeoJSON/KML, Manifesto SHA-256 e Empacotam
 			expect(lines[1]).toContain('31980');
 		});
 
+		it('coluna da área original fica vazia sem ajuste e traz 4 casas quando o polígono foi ajustado', () => {
+			const [first, second] = features as [ExportFeatureRecord, ExportFeatureRecord, ExportFeatureRecord];
+			const csv = buildFeaturesCsvBuffer([{ ...first, originalAreaHa: null }, { ...second, originalAreaHa: 1.23456 }], 31980).toString('utf8');
+			const lines = csv.trimEnd().split('\n');
+
+			expect(lines[1]).not.toContain('1.2346');
+			expect(lines[2]).toContain('1.2346');
+		});
+
 		it('deve gerar GeoJSON e KML válidos por classe filtrando dismissed_noise e preservando buracos', () => {
 			const artifacts = buildAllVectorAndTabularArtifacts(ctx, features);
 			expect(artifacts.map((a) => a.path)).toEqual([

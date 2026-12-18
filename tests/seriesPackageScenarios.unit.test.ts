@@ -1,0 +1,267 @@
+import { createHash } from 'node:crypto';
+import sharp from 'sharp';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildSeriesPackage } from '../src/service/seriesPackageBuilder.js';
+import { projectCoords } from '../src/utils/geo/projRegistry.js';
+
+// Cenários do orquestrador do pacote da série, com banco, armazenamento, Chromium e internet de mentira.
+// A geração das imagens (sharp) e das pranchas (HTML) é de verdade, só com imagens pequenas.
+const mocks = vi.hoisted(() => ({
+	series: { findDetailById: vi.fn() },
+	cartography: { findCartographyRunBundle: vi.fn(), findMunicipalBoundaryLines: vi.fn() },
+	storage: { getPrivateObjectBytes: vi.fn() },
+	branding: { loadBrandInfo: vi.fn() },
+	cbers: { findImage: vi.fn() },
+	highRes: vi.fn(),
+	roads: vi.fn(),
+	pdf: vi.fn(),
+}));
+
+vi.mock('../src/repository/seriesRepository.js', () => ({ default: mocks.series }));
+vi.mock('../src/repository/cartographyRepository.js', () => ({ default: mocks.cartography }));
+vi.mock('../src/repository/storageRepository.js', () => ({ storageRepository: mocks.storage }));
+vi.mock('../src/service/brandingService.js', () => ({ default: mocks.branding }));
+vi.mock('../src/service/cbersImageService.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../src/service/cbersImageService.js')>()),
+	default: mocks.cbers,
+}));
+vi.mock('../src/service/seriesHighResImages.js', () => ({ buildHighResImages: mocks.highRes }));
+vi.mock('../src/utils/geo/osmRoadsClient.js', () => ({ fetchOsmRoads: mocks.roads }));
+vi.mock('../src/utils/geo/cartography/pdfRenderer.js', () => ({ renderSheetsToPdfAndPngs: mocks.pdf }));
+vi.mock('../src/utils/geo/cartography/plateAnnex.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../src/utils/geo/cartography/plateAnnex.js')>()),
+	listPlateVertices: () => [{ label: 'D1' }, { label: 'V1' }],
+	buildPlateAnnexPages: () => ['<div class="sheet">anexo</div>'],
+}));
+const sha = (buffer: Buffer) => createHash('sha256').update(buffer).digest('hex');
+const ISSUER = { fullName: 'Emissor Fictício', registrationCode: 'ANA-1' };
+const UTM_SRID = 31980;
+const WEST = 812_000;
+const SOUTH = 8_593_000;
+const SIDE_M = 600;
+
+// Lote quadrado de 600 m, em graus (como o banco entrega)
+function lotRing(closed = true): [number, number][] {
+	const corners = [[WEST, SOUTH], [WEST + SIDE_M, SOUTH], [WEST + SIDE_M, SOUTH + SIDE_M], [WEST, SOUTH + SIDE_M]] as const;
+	const points = corners.map(([e, n]) => projectCoords(`EPSG:${UTM_SRID}`, 'EPSG:4674', e, n));
+	return closed ? [...points, points[0]!] : points;
+}
+
+let png: Buffer;
+let rasterMeta: { storageKey: string; storageBucket: string; sha256: string };
+
+function makeBundle(runId: string, overrides: Record<string, unknown> = {}) {
+	const ring = lotRing();
+	const center = projectCoords(`EPSG:${UTM_SRID}`, 'EPSG:4674', WEST + SIDE_M / 2, SOUTH + SIDE_M / 2);
+	return {
+		runId, caseId: 'case-1', protocolCode: 'CI-2026-000001', title: 'Caso fictício', primaryMunicipalityName: 'Vilhena',
+		primaryMunicipalityIbge: '1100304', stateUf: 'RO', utmSrid: UTM_SRID, aoiAreaHa: 36,
+		aoiGeoJson: { type: 'Polygon', coordinates: [ring] },
+		aoiBoundsUtm: [WEST, SOUTH, WEST + SIDE_M, SOUTH + SIDE_M], aoiCenterLonLat: center,
+		damage: null, referencePoint: null, activeFeatures: [], responsible: { name: null, document: null, municipality: null },
+		ibgeInset: { stateName: 'Rondônia', stateGeom: null, municipalities: [] },
+		rastersByType: { t0_rgb: rasterMeta, t1_rgb: rasterMeta },
+		...overrides,
+	};
+}
+
+const epoch = (year: number, extra: Record<string, unknown> = {}) => ({
+	id: `e${year}`, year, status: 'selected', provider: 'aws_earth_search', role: 'reference', acquiredAt: new Date(`${year}-07-20T14:00:00Z`),
+	forestCoverPct: '80', forestInClearedPct: '10', aoiCloudPct: '1', ...extra,
+});
+const run = (id: string, from: number, to: number, extra: Record<string, unknown> = {}) => ({
+	runId: id, status: 'ready_for_review', fromEpochId: `e${from}`, toEpochId: `e${to}`,
+	deforestationHa: '1.5', degradationHa: '0.2', regrowthHa: '0', cloudMaskedHa: '0', ...extra,
+});
+
+function detail(overrides: { series?: Record<string, unknown>; epochs?: unknown[]; runs?: unknown[] } = {}) {
+	return {
+		series: { seriesNumber: 1, status: 'ready_for_review', strategy: 'fixed_years', referenceYear: 2024, presetName: 'TECHNICAL_STANDARD', engineVersion: 'teste', planSummary: null, ...overrides.series },
+		epochs: overrides.epochs ?? [epoch(2022), epoch(2023), epoch(2024)],
+		runs: overrides.runs ?? [run('r1', 2022, 2023), run('r2', 2023, 2024)],
+	};
+}
+
+const OPTIONS = { issuer: ISSUER, upscale: 1, pngScale: 1, highRes: false, emittedAt: new Date('2026-12-17T12:00:00Z') } as const;
+
+describe('pacote da série: cenários do orquestrador', () => {
+	beforeEach(async () => {
+		vi.resetAllMocks();
+		png = await sharp({ create: { width: 60, height: 60, channels: 3, background: { r: 30, g: 120, b: 40 } } }).png().toBuffer();
+		rasterMeta = { storageKey: 'k/raster.png', storageBucket: 'b', sha256: sha(png) };
+		mocks.series.findDetailById.mockResolvedValue(detail());
+		mocks.cartography.findCartographyRunBundle.mockImplementation(async (runId: string) => makeBundle(runId));
+		mocks.cartography.findMunicipalBoundaryLines.mockResolvedValue([]);
+		mocks.storage.getPrivateObjectBytes.mockImplementation(async () => ({ buffer: png }));
+		mocks.branding.loadBrandInfo.mockResolvedValue({ name: 'SICAM', subtitle: null, logoDataUri: null });
+		mocks.cbers.findImage.mockResolvedValue(null);
+		mocks.highRes.mockResolvedValue({ files: [{ path: 'anos/2022/2022_alta_resolucao.jpg', buffer: Buffer.from('jpg'), mimeType: 'image/jpeg' }], items: [], notes: [] });
+		mocks.roads.mockResolvedValue([]);
+		mocks.pdf.mockImplementation(async (_html: string, count: number) => ({
+			pdfBuffer: Buffer.from('%PDF'), pdfSha256: 'pdfsha', sheetPngs: Array.from({ length: count }, () => Buffer.from('png')),
+		}));
+	});
+
+	it('monta o pacote com todos os padrões (ampliação, foco na AOI, alta resolução desligada em teste)', async () => {
+		const { highRes: _highRes, upscale: _upscale, pngScale: _pngScale, ...defaults } = OPTIONS;
+
+		const result = await buildSeriesPackage('s1', defaults);
+
+		expect(result.pdfSha256).toBe('pdfsha');
+		expect(result.manifest).toMatchObject({ georeferencing: { frame: { focus: 'aoi' } } });
+		expect(mocks.highRes.mock.calls[0]![0].years).toEqual([]);
+	});
+
+	it('com alta resolução ligada, junta os arquivos baixados ao pacote', async () => {
+		const result = await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
+
+		expect((result.manifest.files as Array<{ path: string }>).map((file) => file.path)).toContain('anos/2022/2022_alta_resolucao.jpg');
+		expect(mocks.highRes.mock.calls[0]![0].years).toEqual([2022, 2023, 2024]);
+	});
+
+	it('usa a data da cena do ano, ou o meio do ano quando a cena não tem data', async () => {
+		mocks.series.findDetailById.mockResolvedValue(detail({ epochs: [epoch(2022, { acquiredAt: null }), epoch(2023), epoch(2024)] }));
+
+		await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
+
+		const dateOfYear = mocks.highRes.mock.calls[0]![0].dateOfYear as (year: number) => string;
+		expect([dateOfYear(2022), dateOfYear(2023)]).toEqual(['2022-07-15', '2023-07-20']);
+	});
+
+	it('foco no contexto e ampliação de 2x ou mais usam o raster inteiro da grade', async () => {
+		const result = await buildSeriesPackage('s1', { ...OPTIONS, focus: 'contexto', upscale: 2 });
+
+		expect(result.manifest).toMatchObject({ georeferencing: { frame: { focus: 'contexto' } } });
+	});
+
+	it('execução sem dados carregados interrompe a exportação', async () => {
+		mocks.cartography.findCartographyRunBundle.mockImplementation(async (runId: string) => (runId === 'r1' ? null : makeBundle(runId)));
+		await expect(buildSeriesPackage('s1', OPTIONS)).rejects.toThrow('Execuções da série indisponíveis');
+
+		mocks.cartography.findCartographyRunBundle.mockResolvedValue(null);
+		await expect(buildSeriesPackage('s1', OPTIONS)).rejects.toThrow('Execuções da série indisponíveis');
+	});
+
+	it('raster ausente na execução deixa o ano sem imagem e interrompe; hash diferente também', async () => {
+		mocks.cartography.findCartographyRunBundle.mockImplementation(async (runId: string) =>
+			makeBundle(runId, { rastersByType: { t0_rgb: rasterMeta } }));
+		await expect(buildSeriesPackage('s1', { ...OPTIONS })).resolves.toBeDefined();
+
+		mocks.cartography.findCartographyRunBundle.mockImplementation(async (runId: string) => makeBundle(runId));
+		mocks.storage.getPrivateObjectBytes.mockResolvedValue({ buffer: Buffer.from('adulterado') });
+		await expect(buildSeriesPackage('s1', OPTIONS)).rejects.toThrow('Divergência de integridade no raster');
+	});
+
+	it('lote com dano, ponto de referência, anel aberto, responsável cadastrado e cena de INPE', async () => {
+		const ring = lotRing(false);
+		const center = ring[0]!;
+		mocks.cartography.findCartographyRunBundle.mockImplementation(async (runId: string) =>
+			makeBundle(runId, {
+				aoiGeoJson: { type: 'Polygon', coordinates: [ring] },
+				damage: { geoJson: { type: 'MultiPolygon', coordinates: [[lotRing()]] }, areaHa: 1, centroidLonLat: center },
+				referencePoint: { lonLat: center },
+				responsible: { name: 'Pessoa Fictícia', document: null, municipality: 'Vilhena' },
+				activeFeatures: [{ featureClass: 'deforestation', geomGeoJson: { type: 'Polygon', coordinates: [lotRing()] } }],
+			}));
+		mocks.series.findDetailById.mockResolvedValue(detail({ epochs: [epoch(2022, { provider: 'inpe_bdc', role: null, forestCoverPct: null }), epoch(2023, { role: 'desconhecido', provider: null }), epoch(2024)] }));
+
+		const result = await buildSeriesPackage('s1', OPTIONS);
+
+		expect(result.fileCount).toBeGreaterThan(10);
+	});
+
+	it('série sem cenas selecionadas fica sem o intervalo de anos na linha de imagens; execuções sem valores ficam com traço', async () => {
+		mocks.series.findDetailById.mockResolvedValue(detail({
+			epochs: [epoch(2022, { status: 'rejected', acquiredAt: null }), epoch(2023, { status: 'rejected', acquiredAt: null }), epoch(2024, { status: 'rejected', acquiredAt: null })],
+			runs: [run('r1', 2022, 2023, { deforestationHa: null, degradationHa: null, regrowthHa: null, cloudMaskedHa: null }), run('r2', 2023, 2024)],
+		}));
+
+		const result = await buildSeriesPackage('s1', OPTIONS);
+
+		expect(result.fileCount).toBeGreaterThan(5);
+	});
+
+	it('mostra o fundo CBERS no mapa principal quando há imagem', async () => {
+		mocks.cbers.findImage.mockResolvedValue({ png, widthPx: 60, heightPx: 60, acquiredAt: '2024-07-10', sceneId: 'c', validPct: 100, bboxUtm: [0, 0, 1, 1] });
+
+		await buildSeriesPackage('s1', OPTIONS);
+
+		expect(mocks.cbers.findImage).toHaveBeenCalledWith(expect.objectContaining({ choice: 'auto' }));
+		expect(mocks.pdf.mock.calls[0]![0]).toContain('CBERS');
+	});
+
+	it('âncora legal (2008) com imagem íntegra gera o painel "Âncora legal"; âncora sem imagem é omitida', async () => {
+		const base = { sensor: 'landsat-5', daysFromCutoff: -4, paired: true, clearedNowHa: 5, consolidatedHa: 3, afterCutoffHa: 2, ambiguousHa: 0, undeterminedHa: 0, forestCoverPct: 80 };
+		mocks.series.findDetailById.mockResolvedValue(detail({
+			series: {
+				planSummary: {
+					outcome: 'forest_found', referenceYear: 2024, forestYear: 2022, clearingYear: 2023, startYear: 2022, years: [2022, 2023, 2024], notes: [],
+					historicalAnchors: [{ ...base, year: 1998, acquiredAt: '1998-07-20' }],
+					anchor: { ...base, year: 2008, acquiredAt: '2008-07-18', rgbStorageKey: 'k/ancora.png', rgbSha256: sha(png) },
+				},
+			},
+		}));
+
+		const result = await buildSeriesPackage('s1', OPTIONS);
+
+		expect((result.manifest.files as Array<{ path: string }>).map((file) => file.path)).toContain('anos/2008/2008_cena_limpa.png');
+		expect(mocks.pdf.mock.calls[0]![0]).toContain('Âncora legal 2008');
+	});
+
+	it('sem data de emissão informada usa a data atual', async () => {
+		const { emittedAt: _ignored, ...withoutDate } = OPTIONS;
+
+		const result = await buildSeriesPackage('s1', withoutDate);
+
+		const generatedAt = new Date((result.manifest as { generatedAt: string }).generatedAt).getTime();
+		expect(Math.abs(generatedAt - Date.now())).toBeLessThan(120_000);
+	});
+
+	it('comparações com o mesmo ano de partida saem ordenadas pelo ano de chegada; fonte e desfecho desconhecidos aparecem como vieram', async () => {
+		mocks.series.findDetailById.mockResolvedValue(detail({
+			series: { planSummary: { outcome: 'desfecho_novo', referenceYear: 2024, forestYear: null, clearingYear: null, startYear: 2022, years: [2022, 2023, 2024], notes: [] } },
+			epochs: [epoch(2022, { provider: 'fonte_nova' }), epoch(2023), epoch(2024, { provider: null })],
+			runs: [run('r1', 2022, 2024), run('r2', 2022, 2023)],
+		}));
+
+		await buildSeriesPackage('s1', OPTIONS);
+
+		expect(mocks.pdf.mock.calls[0]![0]).toContain('desfecho_novo');
+	});
+
+	it('foco no contexto com ampliação nativa e âncora usa o raster inteiro também nas âncoras', async () => {
+		const base = { sensor: 'landsat-5', daysFromCutoff: -4, paired: true, clearedNowHa: 5, consolidatedHa: 3, afterCutoffHa: 2, ambiguousHa: 0, undeterminedHa: 0, forestCoverPct: 80 };
+		mocks.series.findDetailById.mockResolvedValue(detail({
+			series: { planSummary: { outcome: 'forest_found', referenceYear: 2024, forestYear: 2022, clearingYear: 2023, startYear: 2022, years: [2022, 2023, 2024], notes: [], anchor: { ...base, year: 2008, acquiredAt: '2008-07-18', rgbStorageKey: 'k/a.png' } } },
+		}));
+
+		await buildSeriesPackage('s1', { ...OPTIONS, focus: 'contexto' });
+
+		expect(mocks.pdf.mock.calls[0]![0]).toContain('Âncora legal 2008');
+	});
+
+	it('história anual: as datas das cenas do período do desmate saem no resumo da área', async () => {
+		mocks.series.findDetailById.mockResolvedValue(detail({
+			series: {
+				strategy: 'annual_history',
+				planSummary: {
+					outcome: 'forest_found', referenceYear: 2024, forestYear: 2022, clearingYear: 2023, startYear: 2022, years: [2022, 2023, 2024], notes: [],
+					temporal: { startYear: 2022, endYear: 2024, intervals: [{ lastForestYear: 2022, firstClearedYear: 2023, areaHa: 1.5 }], suppressedHa: 1.5, regrowthHa: 0 },
+				},
+			},
+		}));
+
+		await buildSeriesPackage('s1', OPTIONS);
+
+		expect(mocks.pdf.mock.calls[0]![0]).toContain('20/07/2022');
+	});
+
+	it('mede o pico de memória e avisa o andamento, mesmo quando a geração falha', async () => {
+		mocks.pdf.mockRejectedValue(new Error('chromium caiu'));
+		const progress = vi.fn(async () => undefined);
+
+		await expect(buildSeriesPackage('s1', { ...OPTIONS, onProgress: progress })).rejects.toThrow('chromium caiu');
+
+		expect(progress).toHaveBeenCalledWith(10, expect.any(String));
+	});
+});

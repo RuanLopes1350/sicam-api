@@ -35,6 +35,11 @@ export const detectedFeatures = pgTable(
 		dismissalReason: text('dismissal_reason'),
 		reviewedBy: uuid('reviewed_by').references(() => users.id, { onDelete: 'restrict' }),
 		reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+		// Preenchidos só quando alguém ajustou os vértices (ver migration 0025)
+		originalGeom: geometryPolygon4674('original_geom'),
+		originalAreaHa: numeric('original_area_ha', { precision: 14, scale: 4 }),
+		adjustedBy: uuid('adjusted_by').references(() => users.id, { onDelete: 'restrict' }),
+		adjustedAt: timestamp('adjusted_at', { withTimezone: true }),
 		createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 	},
 	(t) => [unique('detected_features_run_id_feature_sequence_key').on(t.runId, t.featureSequence)],

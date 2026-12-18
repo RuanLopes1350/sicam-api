@@ -71,7 +71,7 @@ async function writePersistentCache(key: string, roads: OsmRoad[]): Promise<void
 			metadata: { artifact: 'osm-roads-cache' },
 		});
 	} catch {
-		/* cache é só otimização */
+		// cache é só otimização
 	}
 }
 
@@ -108,7 +108,7 @@ export async function fetchOsmRoads(
 			await writePersistentCache(key, roads);
 			return roads;
 		} catch {
-			/* tenta o próximo espelho */
+			// tenta o próximo espelho
 		}
 	}
 	return null;

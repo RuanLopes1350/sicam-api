@@ -458,7 +458,8 @@ class CaseRepository {
 			]);
 
 			return {
-				total: countRes[0]?.total ?? 0,
+				// COUNT sempre devolve uma linha
+				total: countRes[0]!.total,
 				rows,
 			};
 		} catch (error) {
@@ -485,6 +486,24 @@ class CaseRepository {
 			return await this.findByIdWithRuns(caseId, db);
 		} catch (error) {
 			throw parseDatabaseError(error, 'CaseRepository.updateMetadataById');
+		}
+	}
+
+	// Campos conferidos antes de emitir uma carta (ver utils/validation/emissionRules.ts)
+	async findEmissionFields(caseId: string, db: DbExecutor = getDb()) {
+		try {
+			const [row] = await db
+				.select({
+					hasDamage: sql<boolean>`${analysisCases.damageGeom} IS NOT NULL`,
+					municipalityName: analysisCases.primaryMunicipalityName,
+					stateUf: analysisCases.stateUf,
+				})
+				.from(analysisCases)
+				.where(eq(analysisCases.id, caseId))
+				.limit(1);
+			return row!;
+		} catch (error) {
+			throw parseDatabaseError(error, 'CaseRepository.findEmissionFields');
 		}
 	}
 

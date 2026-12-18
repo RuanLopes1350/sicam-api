@@ -35,7 +35,7 @@ export const seriesEpochStatusEnum = pgEnum('series_epoch_status', [
 export type SeriesStatus = (typeof seriesStatusEnum.enumValues)[number];
 export type SeriesEpochStatus = (typeof seriesEpochStatusEnum.enumValues)[number];
 export type SeriesComparisonMode = 'consecutive' | 'to_reference' | 'both';
-export type SeriesStrategy = 'fixed_years' | 'back_to_forest';
+export type SeriesStrategy = 'fixed_years' | 'back_to_forest' | 'annual_history';
 export type SeriesEpochRole = 'reference' | 'clearing' | 'forest' | 'pre_clearing' | 'floor';
 
 // Cruzamento com a âncora legal (Landsat próximo a 22/07/2008): área hoje sem mata, separada em
@@ -62,7 +62,19 @@ export interface SeriesAnchorSummary {
 	rgbSha256?: string | null;
 }
 
+// Resultado da regra temporal (só na estratégia 'annual_history')
+export interface SeriesTemporalSummary {
+	startYear: number;
+	endYear: number;
+	// Primeira supressão: entre o último ano com mata e o primeiro sem ela
+	intervals: Array<{ lastForestYear: number; firstClearedYear: number; areaHa: number }>;
+	suppressedHa: number;
+	// Parte suprimida que voltou a ter vegetação na observação mais recente
+	regrowthHa: number;
+}
+
 export interface SeriesPlanSummary {
+	temporal?: SeriesTemporalSummary;
 	anchor?: SeriesAnchorSummary | null;
 	outcome: 'forest_found' | 'forest_present_now' | 'forest_not_found' | 'insufficient_epochs';
 	clearedAreaPct?: number | null;
@@ -72,6 +84,8 @@ export interface SeriesPlanSummary {
 	startYear: number | null;
 	years: number[];
 	notes: string[];
+	// Anos anteriores ao marco legal (ex.: 1998), usados só como imagem de referência
+	historicalAnchors?: SeriesAnchorSummary[];
 }
 
 export const analysisSeries = pgTable(
@@ -84,7 +98,7 @@ export const analysisSeries = pgTable(
 		seriesNumber: integer('series_number').notNull(),
 		status: seriesStatusEnum('status').notNull().default('planning'),
 		referenceYear: integer('reference_year').notNull(),
-		anchorYear: integer('anchor_year'),
+		anchorYears: integer('anchor_years').array().notNull().default([]),
 		years: integer('years').array().notNull(),
 		seasonStart: text('season_start').notNull(),
 		seasonEnd: text('season_end').notNull(),
@@ -153,6 +167,7 @@ export const seriesExports = pgTable('series_exports', {
 	status: seriesExportStatusEnum('status').notNull().default('queued'),
 	upscale: integer('upscale').notNull().default(2),
 	focus: text('focus').$type<'aoi' | 'contexto'>().notNull().default('aoi'),
+	mainImage: text('main_image').notNull().default('auto'),
 	requestedBy: uuid('requested_by')
 		.notNull()
 		.references(() => users.id, { onDelete: 'restrict' }),

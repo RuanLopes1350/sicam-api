@@ -37,11 +37,9 @@ function sampleBilinearChannel(
 	return Math.round(top * (1 - wy) + bottom * wy);
 }
 
-/**
- * Monta recorte 300 DPI reprojetado de Web Mercator (tiles Esri Wayback ~0,3m-1m)
- * diretamente para a janela exata em UTM SIRGAS 2000 com interpolação bilinear de malha 17x17,
- * garantindo encaixe milimétrico com a grade UTM e os polígonos PostGIS no PDF offline.
- */
+// Monta recorte 300 DPI reprojetado de Web Mercator (tiles Esri Wayback ~0,3m-1m)
+// diretamente para a janela exata em UTM SIRGAS 2000 com interpolação bilinear de malha 17x17,
+// garantindo encaixe milimétrico com a grade UTM e os polígonos PostGIS no PDF offline.
 export async function composeWaybackUtmFramePngDataUri(
 	params: Parameters<typeof composeWaybackUtmFramePng>[0],
 ): Promise<string> {
@@ -49,23 +47,33 @@ export async function composeWaybackUtmFramePngDataUri(
 	return `data:image/png;base64,${png.buffer.toString('base64')}`;
 }
 
-export async function composeWaybackUtmFramePng(params: {
-	releaseNum: number;
-	/** Orçamento de tiles do mosaico (padrão 36 para pranchas A4; imagens avulsas usam mais) */
-	maxTiles?: number;
-	maxZoom: number;
-	utmSrid: number;
-	mapBboxUtm: [number, number, number, number];
-	targetWidthPx: number;
-	targetHeightPx: number;
-	safeFetchOptions?: SafeFetchOptions;
-}): Promise<{ buffer: Buffer; zoom: number }> {
-	const { releaseNum, maxZoom, utmSrid, mapBboxUtm, targetWidthPx, targetHeightPx, safeFetchOptions } =
-		params;
-	const [e0, n0, e1, n1] = mapBboxUtm;
-	const utmCrs = `EPSG:${utmSrid}`;
+const TILE_SIZE = 256;
+const MIN_TILE_ZOOM = 10;
+const MAX_TILE_ZOOM = 20;
+const DEFAULT_MAX_TILES = 36;
+const TILE_DOWNLOAD_CONCURRENCY = 8;
 
-	const sampleUtmPoints: Array<[number, number]> = [
+type UtmBbox = [number, number, number, number];
+
+interface TileWindow {
+	zoom: number;
+	txMin: number;
+	txMax: number;
+	tyMin: number;
+	tyMax: number;
+}
+
+interface Mosaic {
+	rgba: Uint8Array;
+	width: number;
+	height: number;
+}
+
+// Passo 1: caixa em graus que cobre a janela UTM. Usa os 4 cantos e os 4 pontos médios das bordas,
+// porque a janela UTM fica "torta" em graus (convergência meridiana).
+function lonLatBoundsOfUtmFrame(mapBboxUtm: UtmBbox, utmCrs: string) {
+	const [e0, n0, e1, n1] = mapBboxUtm;
+	const samplePoints: Array<[number, number]> = [
 		[e0, n0],
 		[(e0 + e1) / 2, n0],
 		[e1, n0],
@@ -80,52 +88,56 @@ export async function composeWaybackUtmFramePng(params: {
 	let minLat = Number.POSITIVE_INFINITY;
 	let maxLon = Number.NEGATIVE_INFINITY;
 	let maxLat = Number.NEGATIVE_INFINITY;
-
-	for (const [e, n] of sampleUtmPoints) {
+	for (const [e, n] of samplePoints) {
 		const [lon, lat] = projectCoords(utmCrs, 'EPSG:4674', e, n);
-		if (lon < minLon) minLon = lon;
-		if (lat < minLat) minLat = lat;
-		if (lon > maxLon) maxLon = lon;
-		if (lat > maxLat) maxLat = lat;
+		minLon = Math.min(minLon, lon);
+		minLat = Math.min(minLat, lat);
+		maxLon = Math.max(maxLon, lon);
+		maxLat = Math.max(maxLat, lat);
 	}
+	return { minLon, minLat, maxLon, maxLat };
+}
 
-	const clampedMaxZoom = Math.max(10, Math.min(20, Math.trunc(maxZoom)));
-	let chosenZ = 10;
-	let txMin = 0;
-	let txMax = 0;
-	let tyMin = 0;
-	let tyMax = 0;
+// Passo 2: o maior zoom (mais nítido) em que a janela cabe no limite de tiles. Se nem o zoom mínimo cabe, usa o mínimo.
+function chooseTileWindow(
+	bounds: ReturnType<typeof lonLatBoundsOfUtmFrame>,
+	maxZoom: number,
+	maxTiles: number,
+): TileWindow {
+	const clampedMaxZoom = Math.max(MIN_TILE_ZOOM, Math.min(MAX_TILE_ZOOM, Math.trunc(maxZoom)));
+	let chosen: TileWindow = { zoom: MIN_TILE_ZOOM, txMin: 0, txMax: 0, tyMin: 0, tyMax: 0 };
 
-	for (let z = clampedMaxZoom; z >= 10; z--) {
-		const nw = lonLatToWebMercatorTile(minLon, maxLat, z);
-		const se = lonLatToWebMercatorTile(maxLon, minLat, z);
-		const cols = se.tx - nw.tx + 1;
-		const rows = se.ty - nw.ty + 1;
-		chosenZ = z;
-		txMin = nw.tx;
-		txMax = se.tx;
-		tyMin = nw.ty;
-		tyMax = se.ty;
-		if (cols * rows <= (params.maxTiles ?? 36)) {
+	for (let zoom = clampedMaxZoom; zoom >= MIN_TILE_ZOOM; zoom--) {
+		const northWest = lonLatToWebMercatorTile(bounds.minLon, bounds.maxLat, zoom);
+		const southEast = lonLatToWebMercatorTile(bounds.maxLon, bounds.minLat, zoom);
+		chosen = { zoom, txMin: northWest.tx, txMax: southEast.tx, tyMin: northWest.ty, tyMax: southEast.ty };
+		const tileCount = (chosen.txMax - chosen.txMin + 1) * (chosen.tyMax - chosen.tyMin + 1);
+		if (tileCount <= maxTiles) {
 			break;
 		}
 	}
+	return chosen;
+}
 
-	const cols = txMax - txMin + 1;
-	const rows = tyMax - tyMin + 1;
-	const mosaicW = cols * 256;
-	const mosaicH = rows * 256;
-	const mosaic = new Uint8Array(mosaicW * mosaicH * 4);
+// Passo 3: baixa cada tile (só dos servidores permitidos) e cola na posição certa de um mosaico único
+async function downloadMosaic(
+	releaseNum: number,
+	tiles: TileWindow,
+	safeFetchOptions: SafeFetchOptions | undefined,
+): Promise<Mosaic> {
+	const width = (tiles.txMax - tiles.txMin + 1) * TILE_SIZE;
+	const height = (tiles.tyMax - tiles.tyMin + 1) * TILE_SIZE;
+	const rgba = new Uint8Array(width * height * 4);
 
 	const tileList: Array<{ tx: number; ty: number }> = [];
-	for (let ty = tyMin; ty <= tyMax; ty++) {
-		for (let tx = txMin; tx <= txMax; tx++) {
+	for (let ty = tiles.tyMin; ty <= tiles.tyMax; ty++) {
+		for (let tx = tiles.txMin; tx <= tiles.txMax; tx++) {
 			tileList.push({ tx, ty });
 		}
 	}
 
-	await runWithConcurrency(tileList, 8, async ({ tx, ty }) => {
-		const tileUrl = buildWaybackTileUrl(releaseNum, chosenZ, ty, tx);
+	await runWithConcurrency(tileList, TILE_DOWNLOAD_CONCURRENCY, async ({ tx, ty }) => {
+		const tileUrl = buildWaybackTileUrl(releaseNum, tiles.zoom, ty, tx);
 		const response = await safeExternalFetch(
 			tileUrl,
 			{ method: 'GET' },
@@ -142,103 +154,131 @@ export async function composeWaybackUtmFramePng(params: {
 
 		const tileBytes = Buffer.from(await response.arrayBuffer());
 		const { data } = await sharp(tileBytes)
-			.resize(256, 256, { fit: 'fill' })
+			.resize(TILE_SIZE, TILE_SIZE, { fit: 'fill' })
 			.ensureAlpha(1)
 			.raw()
 			.toBuffer({ resolveWithObject: true });
 
-		const dstOriginX = (tx - txMin) * 256;
-		const dstOriginY = (ty - tyMin) * 256;
-		const rowBytes = 256 * 4;
-
-		for (let row = 0; row < 256; row++) {
-			const srcStart = row * rowBytes;
-			const dstStart = ((dstOriginY + row) * mosaicW + dstOriginX) * 4;
-			mosaic.set(data.subarray(srcStart, srcStart + rowBytes), dstStart);
+		// Copia o tile linha por linha para o lugar dele no mosaico
+		const originX = (tx - tiles.txMin) * TILE_SIZE;
+		const originY = (ty - tiles.tyMin) * TILE_SIZE;
+		const rowBytes = TILE_SIZE * 4;
+		for (let row = 0; row < TILE_SIZE; row++) {
+			const sourceStart = row * rowBytes;
+			const targetStart = ((originY + row) * width + originX) * 4;
+			rgba.set(data.subarray(sourceStart, sourceStart + rowBytes), targetStart);
 		}
 	});
 
-	// Malha 17x17 UTM -> pixel contínuo no mosaico Web Mercator para corrigir convergência meridiana
-	const gridPxX = new Float64Array(CONTROL_GRID_STEPS * CONTROL_GRID_STEPS);
-	const gridPxY = new Float64Array(CONTROL_GRID_STEPS * CONTROL_GRID_STEPS);
-	const originMosaicX = txMin * 256;
-	const originMosaicY = tyMin * 256;
+	return { rgba, width, height };
+}
+
+// Passo 4: malha 17x17 de pontos da janela UTM, cada um com sua posição (em pixels) dentro do mosaico.
+// É a malha que corrige a convergência meridiana entre UTM e Web Mercator.
+function buildControlGrid(mapBboxUtm: UtmBbox, utmCrs: string, tiles: TileWindow) {
+	const [e0, n0, e1, n1] = mapBboxUtm;
+	const pxX = new Float64Array(CONTROL_GRID_STEPS * CONTROL_GRID_STEPS);
+	const pxY = new Float64Array(CONTROL_GRID_STEPS * CONTROL_GRID_STEPS);
+	const originX = tiles.txMin * TILE_SIZE;
+	const originY = tiles.tyMin * TILE_SIZE;
 
 	for (let gy = 0; gy < CONTROL_GRID_STEPS; gy++) {
-		const n = n1 - (gy / CONTROL_GRID_DIVS) * (n1 - n0);
+		const northing = n1 - (gy / CONTROL_GRID_DIVS) * (n1 - n0);
 		for (let gx = 0; gx < CONTROL_GRID_STEPS; gx++) {
-			const e = e0 + (gx / CONTROL_GRID_DIVS) * (e1 - e0);
-			const [lon, lat] = projectCoords(utmCrs, 'EPSG:4674', e, n);
-			const px = lonLatToWebMercatorPixel(lon, lat, chosenZ);
-			const idx = gy * CONTROL_GRID_STEPS + gx;
-			gridPxX[idx] = px.pxX - originMosaicX;
-			gridPxY[idx] = px.pxY - originMosaicY;
+			const easting = e0 + (gx / CONTROL_GRID_DIVS) * (e1 - e0);
+			const [lon, lat] = projectCoords(utmCrs, 'EPSG:4674', easting, northing);
+			const pixel = lonLatToWebMercatorPixel(lon, lat, tiles.zoom);
+			const index = gy * CONTROL_GRID_STEPS + gx;
+			pxX[index] = pixel.pxX - originX;
+			pxY[index] = pixel.pxY - originY;
 		}
 	}
+	return { pxX, pxY };
+}
 
-	const outRgba = new Uint8Array(targetWidthPx * targetHeightPx * 4);
-	const maxSampleX = mosaicW - 1.0001;
-	const maxSampleY = mosaicH - 1.0001;
+// Passo 5: para cada pixel da imagem final, acha o ponto correspondente no mosaico (interpolando a malha)
+// e lê a cor com interpolação bilinear.
+function warpMosaicToUtmFrame(
+	mosaic: Mosaic,
+	grid: ReturnType<typeof buildControlGrid>,
+	targetWidthPx: number,
+	targetHeightPx: number,
+): Uint8Array {
+	const out = new Uint8Array(targetWidthPx * targetHeightPx * 4);
+	const maxSampleX = mosaic.width - 1.0001;
+	const maxSampleY = mosaic.height - 1.0001;
 
 	for (let oy = 0; oy < targetHeightPx; oy++) {
 		const vNorm = ((oy + 0.5) / targetHeightPx) * CONTROL_GRID_DIVS;
-		const cy = Math.min(CONTROL_GRID_DIVS - 1, Math.max(0, Math.floor(vNorm)));
-		const fy = vNorm - cy;
-		const row0 = cy * CONTROL_GRID_STEPS;
-		const row1 = (cy + 1) * CONTROL_GRID_STEPS;
+		const cellY = Math.min(CONTROL_GRID_DIVS - 1, Math.max(0, Math.floor(vNorm)));
+		const fy = vNorm - cellY;
+		const row0 = cellY * CONTROL_GRID_STEPS;
+		const row1 = (cellY + 1) * CONTROL_GRID_STEPS;
 
 		for (let ox = 0; ox < targetWidthPx; ox++) {
 			const uNorm = ((ox + 0.5) / targetWidthPx) * CONTROL_GRID_DIVS;
-			const cx = Math.min(CONTROL_GRID_DIVS - 1, Math.max(0, Math.floor(uNorm)));
-			const fx = uNorm - cx;
+			const cellX = Math.min(CONTROL_GRID_DIVS - 1, Math.max(0, Math.floor(uNorm)));
+			const fx = uNorm - cellX;
 
-			const i00 = row0 + cx;
-			const i10 = row0 + cx + 1;
-			const i01 = row1 + cx;
-			const i11 = row1 + cx + 1;
+			// Quatro cantos da célula da malha que contém este pixel
+			const topLeft = row0 + cellX;
+			const topRight = row0 + cellX + 1;
+			const bottomLeft = row1 + cellX;
+			const bottomRight = row1 + cellX + 1;
 
-			const mx =
-				(gridPxX[i00]! * (1 - fx) + gridPxX[i10]! * fx) * (1 - fy) +
-				(gridPxX[i01]! * (1 - fx) + gridPxX[i11]! * fx) * fy;
-			const my =
-				(gridPxY[i00]! * (1 - fx) + gridPxY[i10]! * fx) * (1 - fy) +
-				(gridPxY[i01]! * (1 - fx) + gridPxY[i11]! * fx) * fy;
+			const mosaicX =
+				(grid.pxX[topLeft]! * (1 - fx) + grid.pxX[topRight]! * fx) * (1 - fy) +
+				(grid.pxX[bottomLeft]! * (1 - fx) + grid.pxX[bottomRight]! * fx) * fy;
+			const mosaicY =
+				(grid.pxY[topLeft]! * (1 - fx) + grid.pxY[topRight]! * fx) * (1 - fy) +
+				(grid.pxY[bottomLeft]! * (1 - fx) + grid.pxY[bottomRight]! * fx) * fy;
 
-			const clampedX = Math.max(0, Math.min(maxSampleX, mx));
-			const clampedY = Math.max(0, Math.min(maxSampleY, my));
+			const sampleX = Math.max(0, Math.min(maxSampleX, mosaicX));
+			const sampleY = Math.max(0, Math.min(maxSampleY, mosaicY));
 
 			const outOffset = (oy * targetWidthPx + ox) * 4;
-			outRgba[outOffset] = sampleBilinearChannel(mosaic, mosaicW, mosaicH, clampedX, clampedY, 0);
-			outRgba[outOffset + 1] = sampleBilinearChannel(
-				mosaic,
-				mosaicW,
-				mosaicH,
-				clampedX,
-				clampedY,
-				1,
-			);
-			outRgba[outOffset + 2] = sampleBilinearChannel(
-				mosaic,
-				mosaicW,
-				mosaicH,
-				clampedX,
-				clampedY,
-				2,
-			);
-			outRgba[outOffset + 3] = 255;
+			for (let channel = 0; channel < 3; channel++) {
+				out[outOffset + channel] = sampleBilinearChannel(
+					mosaic.rgba,
+					mosaic.width,
+					mosaic.height,
+					sampleX,
+					sampleY,
+					channel,
+				);
+			}
+			out[outOffset + 3] = 255;
 		}
 	}
+	return out;
+}
 
-	const pngBuf = await sharp(outRgba, {
-		raw: {
-			width: targetWidthPx,
-			height: targetHeightPx,
-			channels: 4,
-		},
-	})
+// Receita: 1. caixa em graus, 2. zoom e tiles, 3. mosaico, 4. malha de controle, 5. reprojeção, 6. PNG com leve nitidez
+export async function composeWaybackUtmFramePng(params: {
+	releaseNum: number;
+	// Orçamento de tiles do mosaico (padrão 36 para pranchas A4; imagens avulsas usam mais)
+	maxTiles?: number;
+	maxZoom: number;
+	utmSrid: number;
+	mapBboxUtm: [number, number, number, number];
+	targetWidthPx: number;
+	targetHeightPx: number;
+	safeFetchOptions?: SafeFetchOptions;
+}): Promise<{ buffer: Buffer; zoom: number }> {
+	const { releaseNum, maxZoom, utmSrid, mapBboxUtm, targetWidthPx, targetHeightPx, safeFetchOptions } =
+		params;
+	const utmCrs = `EPSG:${utmSrid}`;
+
+	const bounds = lonLatBoundsOfUtmFrame(mapBboxUtm, utmCrs);
+	const tiles = chooseTileWindow(bounds, maxZoom, params.maxTiles ?? DEFAULT_MAX_TILES);
+	const mosaic = await downloadMosaic(releaseNum, tiles, safeFetchOptions);
+	const grid = buildControlGrid(mapBboxUtm, utmCrs, tiles);
+	const rgba = warpMosaicToUtmFrame(mosaic, grid, targetWidthPx, targetHeightPx);
+
+	const buffer = await sharp(rgba, { raw: { width: targetWidthPx, height: targetHeightPx, channels: 4 } })
 		.sharpen({ sigma: 0.65, m1: 0.6, m2: 1.4 })
 		.png({ compressionLevel: 6 })
 		.toBuffer();
 
-	return { buffer: pngBuf, zoom: chosenZ };
+	return { buffer, zoom: tiles.zoom };
 }

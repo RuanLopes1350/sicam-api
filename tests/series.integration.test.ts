@@ -3,11 +3,11 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { closeDb, getPool } from '../src/config/dbConfig.js';
-import { runMigrations } from '../src/config/db/migrate.js';
+import { runMigrations } from '../src/config/db/runMigrations.js';
 import { closeRedis } from '../src/config/redisConfig.js';
 import { closeS3 } from '../src/config/s3Config.js';
 import runEventsRepository from '../src/repository/runEventsRepository.js';
-import { runSeed } from '../src/seeds/index.js';
+import { runSeed } from '../src/seeds/seedOperators.js';
 import runService from '../src/service/runService.js';
 import sceneService from '../src/service/sceneService.js';
 import seriesExportService from '../src/service/seriesExportService.js';
@@ -18,6 +18,9 @@ import {
 	type StacCatalogAdapter,
 	type StacItemRaw,
 } from '../src/utils/geo/stacClient.js';
+import { markDamage } from './helpers/fixtures.js';
+import cbersImageService from '../src/service/cbersImageService.js';
+import { fakeCbersFetch } from './helpers/fakeCbers.js';
 
 // Catálogo simulado: 1 cena AWS por ano em 15/08, exceto 2021 (sem cena). 2022 tem 80% de nuvem na AOI.
 const YEARS_WITH_SCENE = [2018, 2019, 2020, 2022, 2023, 2024];
@@ -452,7 +455,7 @@ describe('Fase 1 - Séries multitemporais (planejamento, épocas e comparações
 		}
 	});
 
-	it('back_to_forest com anchorYear: grava a âncora no plano; falha da âncora não derruba a série', async () => {
+	it('back_to_forest com anchorYears: grava a âncora no plano; falha da âncora não derruba a série', async () => {
 		seriesService.setAnchorMeasurerForTesting(async ({ anchorYear, referenceMask }) => {
 			let cleared = 0;
 			for (const v of referenceMask) if (v === 1) cleared++;
@@ -476,7 +479,7 @@ describe('Fase 1 - Séries multitemporais (planejamento, épocas e comparações
 		});
 		try {
 			await getPool().query("UPDATE analysis_series SET status = 'ready_for_review' WHERE case_id = $1", [caseId]);
-			const res = await postSeries(analystToken, caseId, { strategy: 'back_to_forest', referenceYear: 2024, anchorYear: 2008 });
+			const res = await postSeries(analystToken, caseId, { strategy: 'back_to_forest', referenceYear: 2024, anchorYears: [2008] });
 			expect(res.statusCode, res.body).toBe(202);
 			await seriesService.planSeries(res.json().seriesId, randomUUID());
 			const ok = (
@@ -489,11 +492,25 @@ describe('Fase 1 - Séries multitemporais (planejamento, épocas e comparações
 			expect(ok.planSummary.anchor.rgbSha256).toMatch(/^[0-9a-f]{64}$/);
 			expect(ok.planSummary.anchor.rgbPng).toBeUndefined();
 
+			// 1998 entra como referência histórica, sem tocar no resumo legal de 2008
+			await getPool().query("UPDATE analysis_series SET status = 'ready_for_review' WHERE case_id = $1", [caseId]);
+			const both = await postSeries(analystToken, caseId, { strategy: 'back_to_forest', referenceYear: 2024, anchorYears: [2008, 1998] });
+			await seriesService.planSeries(both.json().seriesId, randomUUID());
+			const withHistory = (
+				await app.inject({ method: 'GET', url: `/api/v1/series/${both.json().seriesId}`, headers: { authorization: `Bearer ${analystToken}` } })
+			).json();
+			expect(withHistory.anchorYears).toEqual([1998, 2008]);
+			expect(withHistory.planSummary.anchor.year).toBe(2008);
+			expect(withHistory.planSummary.historicalAnchors).toHaveLength(1);
+			expect(withHistory.planSummary.historicalAnchors[0]).toMatchObject({ year: 1998 });
+			expect(withHistory.planSummary.historicalAnchors[0].rgbStorageKey).toMatch(/anchor_1998_rgb\.png$/);
+			expect(withHistory.planSummary.notes.join(' ')).toMatch(/Referência histórica 1998/);
+
 			seriesService.setAnchorMeasurerForTesting(async () => {
 				throw new Error('catálogo Landsat fora do ar');
 			});
 			await getPool().query("UPDATE analysis_series SET status = 'ready_for_review' WHERE case_id = $1", [caseId]);
-			const res2 = await postSeries(analystToken, caseId, { strategy: 'back_to_forest', referenceYear: 2024, anchorYear: 2008 });
+			const res2 = await postSeries(analystToken, caseId, { strategy: 'back_to_forest', referenceYear: 2024, anchorYears: [2008] });
 			await seriesService.planSeries(res2.json().seriesId, randomUUID());
 			const degraded = (
 				await app.inject({ method: 'GET', url: `/api/v1/series/${res2.json().seriesId}`, headers: { authorization: `Bearer ${analystToken}` } })
@@ -504,6 +521,31 @@ describe('Fase 1 - Séries multitemporais (planejamento, épocas e comparações
 		} finally {
 			seriesService.setAnchorMeasurerForTesting(null);
 		}
+	});
+
+	it('história anual: mede todos os anos, aplica a regra temporal e gera o resumo', async () => {
+		await getPool().query("UPDATE analysis_series SET status = 'ready_for_review' WHERE case_id = $1", [caseId]);
+
+		const invalid = await postSeries(analystToken, caseId, { strategy: 'annual_history', referenceYear: 2016 });
+		expect(invalid.statusCode).toBe(400);
+		const withYears = await postSeries(analystToken, caseId, { strategy: 'annual_history', years: [2023, 2024] });
+		expect(withYears.statusCode).toBe(400);
+
+		const res = await postSeries(analystToken, caseId, { strategy: 'annual_history', referenceYear: 2024 });
+		expect(res.statusCode, res.body).toBe(202);
+		expect(res.json().years).toEqual([2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024]);
+		await seriesService.planSeries(res.json().seriesId, randomUUID());
+
+		const series = (
+			await app.inject({ method: 'GET', url: `/api/v1/series/${res.json().seriesId}`, headers: { authorization: `Bearer ${analystToken}` } })
+		).json();
+		const summary = series.planSummary;
+		expect(series.strategy).toBe('annual_history');
+		expect(summary.temporal.endYear).toBe(2024);
+		expect(summary.temporal.suppressedHa).toBeGreaterThan(0);
+		expect(summary.temporal.intervals.length).toBeGreaterThan(0);
+		expect(summary.clearingYear).not.toBeNull();
+		expect(summary.notes.join(' ')).toMatch(/História anual/);
 	});
 
 	it('exportação da série: permissões, pré-condições, fila, geração, download e auditoria', async () => {
@@ -547,12 +589,32 @@ describe('Fase 1 - Séries multitemporais (planejamento, épocas e comparações
 		expect(partial.json().detail).toMatch(/ainda não terminou/);
 		await getPool().query("UPDATE analysis_series SET status = 'ready_for_review' WHERE id = $1", [seriesId]);
 
+		// Sem dano marcado a série também não emite
+		const blocked = await requestExport(analystToken);
+		expect(blocked.json().code).toBe('ERR_EMISSION_BLOCKED');
+		await markDamage(caseId);
+
 		const accepted = await requestExport(analystToken, { upscale: 4, focus: 'contexto' });
 		expect(accepted.statusCode, accepted.body).toBe(202);
 		const { exportId } = accepted.json();
 		const dup = await requestExport(analystToken);
 		expect(dup.statusCode).toBe(409);
 		expect(dup.json().code).toBe('ERR_CONCURRENT_JOBS_LIMIT');
+
+		// Miniaturas CBERS do lote; o servidor do INPE é simulado sobre a área do caso
+		const optionsUrl = `/api/v1/series/${seriesId}/main-image-options`;
+		const offline = await app.inject({ method: 'GET', url: optionsUrl, headers: { authorization: `Bearer ${analystToken}` } });
+		expect(offline.json()).toEqual({ items: [] });
+		cbersImageService.setFetchForTesting(fakeCbersFetch({ features: [] }));
+		const empty = await app.inject({ method: 'GET', url: optionsUrl, headers: { authorization: `Bearer ${analystToken}` } });
+		expect(empty.statusCode, empty.body).toBe(200);
+		cbersImageService.setFetchForTesting(null);
+		const unknown = await app.inject({
+			method: 'GET',
+			url: `/api/v1/series/${randomUUID()}/main-image-options`,
+			headers: { authorization: `Bearer ${analystToken}` },
+		});
+		expect(unknown.statusCode).toBe(404);
 
 		await seriesExportService.processExportJob(exportId, randomUUID());
 		const list = (

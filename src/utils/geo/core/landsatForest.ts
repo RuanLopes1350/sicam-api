@@ -65,11 +65,10 @@ export async function readLandsatForest(params: {
 	];
 	// O item raw só é usado como contexto de CRS quando o GeoTIFF não traz GeoKeys
 	const item = { id: scene.id, properties: { 'proj:epsg': scene.epsg } } as never;
-	const read = (href: string, fallback: string) =>
+	const read = (href: string) =>
 		readBandWindow({
 			href: signLandsatHref(href, token),
 			utmCrs,
-			tileCrsFallback: fallback,
 			sirgasUtmSrid: grid.utmSrid,
 			boundaryPointsUtm,
 			item,
@@ -77,13 +76,12 @@ export async function readLandsatForest(params: {
 			safeFetchOptions,
 		});
 
-	const fallbackCrs = scene.epsg ? `EPSG:${scene.epsg}` : 'EPSG:4326';
-	const qaRead = await read(scene.qaHref, fallbackCrs);
+	const qaRead = await read(scene.qaHref);
 	const forestMask = new Uint8Array(grid.pixelCount);
 	if (!qaRead) {
 		return { aoiTotalPixels: countAoi(aoiMask), validPixels: 0, forestPixels: 0, forestCoverPct: 0, validPct: 0, forestMask };
 	}
-	const [redRead, nirRead] = await Promise.all([read(scene.redHref, qaRead.tileCrs), read(scene.nirHref, qaRead.tileCrs)]);
+	const [redRead, nirRead] = await Promise.all([read(scene.redHref), read(scene.nirHref)]);
 	if (!redRead || !nirRead) {
 		throw new Error(`Bandas ópticas Landsat ilegíveis para ${scene.id}.`);
 	}
@@ -121,7 +119,7 @@ export async function readLandsatForest(params: {
 	let rgb: Uint8Array | undefined;
 	if (params.renderRgb && scene.greenHref && scene.blueHref) {
 		try {
-			const [greenRead, blueRead] = await Promise.all([read(scene.greenHref, qaRead.tileCrs), read(scene.blueHref, qaRead.tileCrs)]);
+			const [greenRead, blueRead] = await Promise.all([read(scene.greenHref), read(scene.blueHref)]);
 			if (greenRead && blueRead) {
 				rgb = new Uint8Array(grid.pixelCount * 3);
 				for (let r = 0; r < grid.height; r++) {

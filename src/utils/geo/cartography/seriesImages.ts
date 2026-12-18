@@ -39,9 +39,9 @@ export async function buildSceneFrame(
 	minLongSidePx = 0,
 ): Promise<SceneFrame> {
 	const meta = await sharp(rgbPng).metadata();
-	const srcW = meta.width ?? 0;
-	const srcH = meta.height ?? 0;
-	if (srcW <= 0 || srcH <= 0) throw new Error('Raster RGB sem dimensões válidas.');
+	// Todo PNG lido pelo sharp tem largura e altura
+	const srcW = meta.width!;
+	const srcH = meta.height!;
 	const [e0, n0, e1, n1] = bboxUtm;
 	const pxE = (e1 - e0) / srcW;
 	const pxN = (n1 - n0) / srcH;

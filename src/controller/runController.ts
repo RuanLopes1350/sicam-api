@@ -60,6 +60,14 @@ class RunController {
 		);
 	}
 
+	async adjustFeatureGeometry(request: FastifyRequest, _reply: FastifyReply) {
+		const actor = assertAuthorizedUser(request.authUser, ['analyst']);
+		assertRequiredParams(request.params, ['runId', 'featureId']);
+		assertRequiredBodyFields(request.body, []);
+
+		return runService.adjustFeatureGeometry(request.params, request.body, actor, extractClientContext(request));
+	}
+
 	async streamRasterAsset(request: FastifyRequest, reply: FastifyReply) {
 		assertAuthorizedUser(request.authUser, ['admin', 'analyst', 'auditor']);
 		assertRequiredParams(request.params, ['runId', 'assetType']);

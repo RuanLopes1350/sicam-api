@@ -1,0 +1,152 @@
+// Passo 4b: pranchas de resumo, de cada ano e de cada comparação.
+import sharp from 'sharp';
+import { renderMapPanelSvg } from '../../utils/geo/cartography/utmGridSvg.js';
+import { composePrintFramePngDataUri } from '../../utils/geo/cartography/rasterFrameComposer.js';
+import type { LockedCartographicFrame } from '../../utils/geo/cartography/scaleAndLayout.js';
+import { summarizeAutomaticAreas } from '../../utils/geo/cartography/automaticAreaSummary.js';
+import { buildComparisonSheet, buildSummarySheet, buildYearSheet, type SheetCommon } from '../../utils/geo/cartography/seriesPlates.js';
+import {
+	epochDateLabel,
+	isoDayOrDash,
+	numberOrNull,
+	roleLabelOrNull,
+	ROLE_LABEL,
+	sensorLabel,
+	STRATEGY_LABEL,
+} from '../seriesPackageFormat.js';
+import type { CartographyRunBundle } from '../../repository/cartographyRepository.js';
+import type { LoadedSeries, Sheet } from './packageTypes.js';
+import type { SceneImageSet } from './sceneImages.js';
+
+// Quadro de áreas automáticas (as da máquina, antes de qualquer ajuste do analista), usado no resumo e na carta principal
+export function buildAutomaticAreas(data: LoadedSeries) {
+	const { series, epochByYear, years, first, comparisons } = data;
+	const referenceYear = years[years.length - 1]!;
+	return summarizeAutomaticAreas({
+		plan: series.planSummary,
+		referenceDate: epochDateLabel(epochByYear.get(referenceYear)?.acquiredAt, referenceYear),
+		lotAreaHa: first.aoiAreaHa,
+		dateOfYear: (year) => epochDateLabel(epochByYear.get(year)?.acquiredAt, year),
+		comparisons: comparisons.map((comparison) => ({
+			fromYear: comparison.from.year,
+			toYear: comparison.to.year,
+			fromDate: epochDateLabel(comparison.from.acquiredAt, comparison.from.year),
+			toDate: epochDateLabel(comparison.to.acquiredAt, comparison.to.year),
+			deforestationHa: numberOrNull(comparison.run.deforestationHa),
+		})),
+	});
+}
+
+// Resumo da série (não vira PNG avulso)
+export function buildSummarySheetEntry(
+	data: LoadedSeries,
+	common: SheetCommon,
+	automaticAreas: ReturnType<typeof buildAutomaticAreas>,
+	outcomeLabel: string,
+): Sheet {
+	const { series, epochs, comparisons } = data;
+	const plan = series.planSummary;
+	const selectedEpochs = epochs.filter((epoch) => epoch.status === 'selected').sort((a, b) => b.year - a.year);
+	const html = buildSummarySheet(common, {
+		status: series.status,
+		strategy: STRATEGY_LABEL[series.strategy],
+		referenceYear: series.referenceYear,
+		presetName: series.presetName,
+		engineVersion: series.engineVersion,
+		planNotes: plan?.notes ?? [],
+		planOutcomeLabel: outcomeLabel,
+		epochs: selectedEpochs.map((epoch) => ({
+			year: epoch.year,
+			role: roleLabelOrNull(epoch.role, ROLE_LABEL) ?? '-',
+			acquiredAt: isoDayOrDash(epoch.acquiredAt),
+			sensor: epoch.provider === 'inpe_bdc' ? 'Sentinel-2 (INPE)' : 'Sentinel-2 (AWS)',
+			forestCoverPct: numberOrNull(epoch.forestCoverPct),
+			inClearedPct: numberOrNull(epoch.forestInClearedPct),
+		})),
+		comparisons: comparisons.map((comparison) => ({
+			label: `${comparison.from.year} → ${comparison.to.year}`,
+			deforestationHa: numberOrNull(comparison.run.deforestationHa),
+			degradationHa: numberOrNull(comparison.run.degradationHa),
+			regrowthHa: numberOrNull(comparison.run.regrowthHa),
+		})),
+		anchor: plan?.anchor ?? null,
+		automaticAreas,
+	});
+	return { html, pngPath: null };
+}
+
+// Mapa da prancha de verificação: foto do ano com a grade UTM, a AOI e as feições em vetor.
+// A foto vai em JPEG (qualidade 93), que é a parte pesada do PDF.
+async function renderVerificationPanel(
+	data: LoadedSeries,
+	images: SceneImageSet,
+	lockedFrame: LockedCartographicFrame,
+	year: number,
+	features: CartographyRunBundle['activeFeatures'],
+): Promise<string> {
+	const { first, rasterByYear } = data;
+	const pngDataUri = await composePrintFramePngDataUri({
+		sourcePngBuffer: rasterByYear.get(year)!,
+		gridBboxUtm: images.gridBbox,
+		mapBboxUtm: lockedFrame.mapBboxUtm,
+		targetWidthPx: lockedFrame.layout.mapInnerWidthPx,
+		targetHeightPx: lockedFrame.layout.mapInnerHeightPx,
+	});
+	const png = Buffer.from(pngDataUri.slice(pngDataUri.indexOf(',') + 1), 'base64');
+	const jpg = await sharp(png).flatten({ background: '#F1F5F9' }).jpeg({ quality: 93, mozjpeg: true }).toBuffer();
+	return renderMapPanelSvg({
+		panelKey: 't1',
+		frame: lockedFrame,
+		utmSrid: first.utmSrid,
+		rgbDataUri: `data:image/jpeg;base64,${jpg.toString('base64')}`,
+		aoiGeoJson: first.aoiGeoJson,
+		features,
+		damageGeoJson: first.damage?.geoJson,
+		referencePoint: first.referencePoint?.lonLat,
+	});
+}
+
+// Uma prancha de verificação por ano e uma por comparação
+export async function buildVerificationSheets(
+	data: LoadedSeries,
+	images: SceneImageSet,
+	common: SheetCommon,
+	lockedFrame: LockedCartographicFrame,
+): Promise<Sheet[]> {
+	const sheets: Sheet[] = [];
+	for (const year of data.years) {
+		const epoch = data.epochByYear.get(year);
+		const html = buildYearSheet(
+			common,
+			{
+				year,
+				sensor: sensorLabel(epoch?.provider ?? null),
+				acquiredAt: isoDayOrDash(epoch?.acquiredAt),
+				cloudPct: numberOrNull(epoch?.aoiCloudPct),
+				forestCoverPct: numberOrNull(epoch?.forestCoverPct),
+				role: roleLabelOrNull(epoch?.role, ROLE_LABEL),
+			},
+			await renderVerificationPanel(data, images, lockedFrame, year, []),
+		);
+		sheets.push({ html, pngPath: `anos/${year}/${year}_verificacao.png` });
+	}
+	for (const { run, bundle, from, to } of data.comparisons) {
+		const html = buildComparisonSheet(
+			common,
+			{
+				fromYear: from.year,
+				toYear: to.year,
+				fromDate: isoDayOrDash(from.acquiredAt),
+				toDate: isoDayOrDash(to.acquiredAt),
+				deforestationHa: numberOrNull(run.deforestationHa),
+				degradationHa: numberOrNull(run.degradationHa),
+				regrowthHa: numberOrNull(run.regrowthHa),
+				cloudMaskedHa: numberOrNull(run.cloudMaskedHa),
+				featureClasses: [...new Set(bundle.activeFeatures.map((feature) => feature.featureClass))],
+			},
+			await renderVerificationPanel(data, images, lockedFrame, to.year, bundle.activeFeatures),
+		);
+		sheets.push({ html, pngPath: `comparacoes/${from.year}-${to.year}/${from.year}-${to.year}_verificacao.png` });
+	}
+	return sheets;
+}

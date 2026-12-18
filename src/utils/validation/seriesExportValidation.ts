@@ -9,6 +9,11 @@ export const RequestSeriesExportBodySchema = z
 		upscale: z.union([z.literal(1), z.literal(2), z.literal(4)]).default(4),
 		// 'aoi': recorte na AOI + margem; 'contexto': raster inteiro da grade canônica
 		focus: z.enum(['aoi', 'contexto']).default('aoi'),
+		// Fundo do mapa principal: 'auto' (CBERS mais próximo), 'sentinel' ou o identificador de uma cena CBERS
+		mainImage: z
+			.string()
+			.regex(/^[A-Za-z0-9_-]{1,100}$/)
+			.default('auto'),
 	})
 	.strict();
 export type RequestSeriesExportBody = z.infer<typeof RequestSeriesExportBodySchema>;
@@ -29,6 +34,7 @@ export const SeriesExportItemSchema = z
 		status: z.enum(['queued', 'processing', 'ready', 'failed']),
 		upscale: z.number().int(),
 		focus: z.enum(['aoi', 'contexto']),
+		mainImage: z.string(),
 		fileCount: z.number().int().nullable(),
 		pdfSizeBytes: z.number().nullable(),
 		pdfSha256: z.string().nullable(),
@@ -44,3 +50,18 @@ export const SeriesExportItemSchema = z
 export const SeriesExportListSchema = z.object({ items: z.array(SeriesExportItemSchema) }).strict();
 
 export const SeriesExportDownloadQuerySchema = z.object({ artifact: z.enum(['pdf', 'zip']) }).strict();
+
+export const MainImageOptionsSchema = z
+	.object({
+		items: z.array(
+			z
+				.object({
+					sceneId: z.string(),
+					acquiredAt: z.string(),
+					coveragePct: z.number(),
+					thumbnailDataUri: z.string(),
+				})
+				.strict(),
+		),
+	})
+	.strict();

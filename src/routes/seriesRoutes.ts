@@ -1,6 +1,7 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import seriesController from '../controller/seriesController.js';
 import {
+	MainImageOptionsSchema,
 	RequestSeriesExportBodySchema,
 	SeriesExportAcceptedSchema,
 	SeriesExportDownloadQuerySchema,
@@ -148,6 +149,30 @@ export const seriesRoutes: FastifyPluginAsyncZod = async (app) => {
 			},
 		},
 		seriesController.listSeriesExports.bind(seriesController),
+	);
+
+	app.get(
+		'/series/:seriesId/main-image-options',
+		{
+			// cada chamada pode baixar recortes de várias cenas
+			config: { rateLimit: { max: 20, timeWindow: '1 hour' } },
+			preHandler: [requireAuth(['analyst'])],
+			schema: {
+				tags: ['Series'],
+				summary: 'Miniaturas CBERS-4A do lote para escolher o fundo do mapa principal da carta',
+				params: SeriesIdParamsSchema,
+				response: {
+					200: MainImageOptionsSchema,
+					400: ProblemDetailsSchema,
+					401: ProblemDetailsSchema,
+					403: ProblemDetailsSchema,
+					404: ProblemDetailsSchema,
+					429: ProblemDetailsSchema,
+					502: ProblemDetailsSchema,
+				},
+			},
+		},
+		seriesController.listMainImageOptions.bind(seriesController),
 	);
 
 	app.get(

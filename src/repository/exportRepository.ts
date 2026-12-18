@@ -150,6 +150,7 @@ export class ExportRepository {
 						reviewStatus: detectedFeatures.reviewStatus,
 						dismissalReason: detectedFeatures.dismissalReason,
 						reviewedAt: detectedFeatures.reviewedAt,
+						originalAreaHa: detectedFeatures.originalAreaHa,
 						reviewerId: users.id,
 						reviewerFullName: users.fullName,
 						reviewerRegistrationCode: users.registrationCode,
@@ -178,6 +179,7 @@ export class ExportRepository {
 					centroidLon: Number(row.centroidLon),
 					centroidUtmE: Number(row.centroidUtmE),
 					centroidUtmN: Number(row.centroidUtmN),
+					originalAreaHa: row.originalAreaHa === null ? null : Number(row.originalAreaHa),
 					reviewStatus: row.reviewStatus,
 					dismissalReason: row.dismissalReason,
 					reviewedBy: row.reviewerId

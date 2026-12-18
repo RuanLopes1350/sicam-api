@@ -80,9 +80,8 @@ class TerritoryRepository {
 			const res = await db.execute(
 				sql`SELECT ST_AsGeoJSON(ST_Boundary(ST_Buffer(ST_Buffer(ST_Union(geom_simplified_4674), 0.01), -0.01)), 4) AS geometry_json FROM ibge_states`,
 			);
-			const row = (res as unknown as { rows?: Array<{ geometry_json: string | null }> }).rows?.[0]
-				?? (res as unknown as Array<{ geometry_json: string | null }>)[0];
-			return row?.geometry_json ?? null;
+			const rows = (res as unknown as { rows: Array<{ geometry_json: string | null }> }).rows;
+			return rows[0]?.geometry_json ?? null;
 		} catch (error) {
 			throw parseDatabaseError(error, 'TerritoryRepository.findCountryOutline');
 		}
@@ -145,6 +144,7 @@ class TerritoryRepository {
 		const client = new Client({ connectionString: env.DATABASE_URL });
 		await client.connect();
 
+		let importedCount = 0;
 		try {
 			await client.query('BEGIN');
 
@@ -180,7 +180,6 @@ class TerritoryRepository {
 				],
 			);
 
-			let importedCount = 0;
 			for (const mun of payload.municipalities) {
 				await client.query(
 					`
@@ -228,13 +227,14 @@ class TerritoryRepository {
 			);
 
 			await client.query('COMMIT');
-			return importedCount;
 		} catch (error) {
+			// Se a conexão já caiu, o ROLLBACK também falha; o que importa é devolver o erro original
 			await client.query('ROLLBACK').catch(() => {});
 			throw parseDatabaseError(error, 'TerritoryRepository.upsertStateAndMunicipalities');
 		} finally {
 			await client.end();
 		}
+		return importedCount;
 	}
 }
 

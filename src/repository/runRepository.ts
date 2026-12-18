@@ -117,14 +117,14 @@ export interface ListRunFeaturesDbFilter {
 	includePagination: boolean;
 }
 
-function clampNumeric(value: number, min: number, max: number): number {
+export function clampNumeric(value: number, min: number, max: number): number {
 	if (!Number.isFinite(value)) return 0;
 	if (value < min) return min;
 	if (value > max) return max;
 	return Number(value.toFixed(4));
 }
 
-function buildAreaSummaryFromMetrics(params: {
+export function buildAreaSummaryFromMetrics(params: {
 	validAnalyzedHa: number | null;
 	cloudMaskedHa: number | null;
 	deforestationHa: number | null;
@@ -156,6 +156,39 @@ function buildAreaSummaryFromMetrics(params: {
 }
 
 // Camada Repository ("Estoquista"): acesso exclusivo PostgreSQL/PostGIS para runs, rasters e feições
+// Colunas devolvidas pela API para cada polígono detectado
+const featureColumns = {
+	id: detectedFeatures.id,
+	runId: detectedFeatures.runId,
+	featureSequence: detectedFeatures.featureSequence,
+	featureClass: detectedFeatures.featureClass,
+	geomGeoJson: sql<DetectedFeaturePolygonGeoJson>`(ST_AsGeoJSON(${detectedFeatures.geom}, 7)::jsonb - 'crs')`,
+	originalGeomGeoJson: sql<DetectedFeaturePolygonGeoJson | null>`(ST_AsGeoJSON(${detectedFeatures.originalGeom}, 7)::jsonb - 'crs')`,
+	areaHa: detectedFeatures.areaHa,
+	originalAreaHa: detectedFeatures.originalAreaHa,
+	adjustedAt: detectedFeatures.adjustedAt,
+	pixelCount: detectedFeatures.pixelCount,
+	meanNdviT0: detectedFeatures.meanNdviT0,
+	meanNdviT1: detectedFeatures.meanNdviT1,
+	meanDeltaNdvi: detectedFeatures.meanDeltaNdvi,
+	centroidLat: detectedFeatures.centroidLat,
+	centroidLon: detectedFeatures.centroidLon,
+	centroidUtmE: detectedFeatures.centroidUtmE,
+	centroidUtmN: detectedFeatures.centroidUtmN,
+	reviewStatus: detectedFeatures.reviewStatus,
+	dismissalReason: detectedFeatures.dismissalReason,
+	reviewedAt: detectedFeatures.reviewedAt,
+	createdAt: detectedFeatures.createdAt,
+	reviewerId: users.id,
+	reviewerFullName: users.fullName,
+	reviewerRegistrationCode: users.registrationCode,
+};
+
+// O PostgreSQL devolve números grandes como texto; aqui viram number (ou null)
+function toNumberOrNull(value: string | null): number | null {
+	return value === null ? null : Number(value);
+}
+
 export class RunRepository {
 	async countActiveRunsByUser(userId: string, db: DbExecutor = getDb()): Promise<number> {
 		try {
@@ -495,14 +528,13 @@ export class RunRepository {
         WHERE run_id = ${params.runId}::uuid
       `);
 
-			const aggRow = aggRes.rows[0] as
-				| { def_ha?: string; deg_ha?: string; reg_ha?: string; feature_count?: number }
-				| undefined;
+			// A consulta de agregação (SUM com COALESCE e COUNT) sempre devolve exatamente uma linha
+			const aggRow = aggRes.rows[0] as { def_ha: string; deg_ha: string; reg_ha: string; feature_count: number };
 
-			const deforestationHa = Number(aggRow?.def_ha ?? 0);
-			const degradationHa = Number(aggRow?.deg_ha ?? 0);
-			const regrowthHa = Number(aggRow?.reg_ha ?? 0);
-			const featureCount = Number(aggRow?.feature_count ?? 0);
+			const deforestationHa = Number(aggRow.def_ha);
+			const degradationHa = Number(aggRow.deg_ha);
+			const regrowthHa = Number(aggRow.reg_ha);
+			const featureCount = Number(aggRow.feature_count);
 
 			const cloudMaskedHa =
 				params.aoiTotalPixels > 0
@@ -675,21 +707,21 @@ export class RunRepository {
         `),
 			]);
 
-			const counts = countsRes.rows[0] as { active_cnt?: number; dismissed_cnt?: number } | undefined;
+			// COUNT sempre devolve uma linha
+			const counts = countsRes.rows[0] as { active_cnt: number; dismissed_cnt: number };
 
 			return {
 				runRow,
 				rasters,
 				summary: buildAreaSummaryFromMetrics({
-					validAnalyzedHa: runRow.validAnalyzedHa !== null ? Number(runRow.validAnalyzedHa) : null,
-					cloudMaskedHa: runRow.cloudMaskedHa !== null ? Number(runRow.cloudMaskedHa) : null,
-					deforestationHa:
-						runRow.deforestationHa !== null ? Number(runRow.deforestationHa) : null,
-					degradationHa: runRow.degradationHa !== null ? Number(runRow.degradationHa) : null,
-					regrowthHa: runRow.regrowthHa !== null ? Number(runRow.regrowthHa) : null,
-					stableHa: runRow.stableHa !== null ? Number(runRow.stableHa) : null,
-					activeFeatureCount: Number(counts?.active_cnt ?? 0),
-					dismissedFeatureCount: Number(counts?.dismissed_cnt ?? 0),
+					validAnalyzedHa: toNumberOrNull(runRow.validAnalyzedHa),
+					cloudMaskedHa: toNumberOrNull(runRow.cloudMaskedHa),
+					deforestationHa: toNumberOrNull(runRow.deforestationHa),
+					degradationHa: toNumberOrNull(runRow.degradationHa),
+					regrowthHa: toNumberOrNull(runRow.regrowthHa),
+					stableHa: toNumberOrNull(runRow.stableHa),
+					activeFeatureCount: Number(counts.active_cnt),
+					dismissedFeatureCount: Number(counts.dismissed_cnt),
 				}),
 			};
 		} catch (error) {
@@ -727,29 +759,7 @@ export class RunRepository {
 			const whereClause = and(...conditions);
 
 			const baseQuery = db
-				.select({
-					id: detectedFeatures.id,
-					runId: detectedFeatures.runId,
-					featureSequence: detectedFeatures.featureSequence,
-					featureClass: detectedFeatures.featureClass,
-					geomGeoJson: sql<DetectedFeaturePolygonGeoJson>`(ST_AsGeoJSON(${detectedFeatures.geom}, 7)::jsonb - 'crs')`,
-					areaHa: detectedFeatures.areaHa,
-					pixelCount: detectedFeatures.pixelCount,
-					meanNdviT0: detectedFeatures.meanNdviT0,
-					meanNdviT1: detectedFeatures.meanNdviT1,
-					meanDeltaNdvi: detectedFeatures.meanDeltaNdvi,
-					centroidLat: detectedFeatures.centroidLat,
-					centroidLon: detectedFeatures.centroidLon,
-					centroidUtmE: detectedFeatures.centroidUtmE,
-					centroidUtmN: detectedFeatures.centroidUtmN,
-					reviewStatus: detectedFeatures.reviewStatus,
-					dismissalReason: detectedFeatures.dismissalReason,
-					reviewedAt: detectedFeatures.reviewedAt,
-					createdAt: detectedFeatures.createdAt,
-					reviewerId: users.id,
-					reviewerFullName: users.fullName,
-					reviewerRegistrationCode: users.registrationCode,
-				})
+				.select(featureColumns)
 				.from(detectedFeatures)
 				.leftJoin(users, eq(detectedFeatures.reviewedBy, users.id))
 				.where(whereClause)
@@ -770,7 +780,8 @@ export class RunRepository {
 			]);
 
 			return {
-				total: Number(countRes[0]?.total ?? 0),
+				// COUNT sempre devolve uma linha
+				total: Number(countRes[0]!.total),
 				rows,
 			};
 		} catch (error) {
@@ -813,8 +824,7 @@ export class RunRepository {
 		}
 	}
 
-	// Modelagem Física Seção 8.2: Atualiza revisão e recalcula totais consolidados diretamente no PostgreSQL
-	async updateFeatureReviewAndRecalculateAreas(
+	async updateFeatureReview(
 		params: {
 			runId: string;
 			featureId: string;
@@ -833,14 +843,76 @@ export class RunRepository {
 					reviewedBy: params.reviewedBy,
 					reviewedAt: new Date(),
 				})
-				.where(
-					and(
-						eq(detectedFeatures.id, params.featureId),
-						eq(detectedFeatures.runId, params.runId),
-					),
-				);
+				.where(and(eq(detectedFeatures.id, params.featureId), eq(detectedFeatures.runId, params.runId)));
+		} catch (error) {
+			throw parseDatabaseError(error, 'RunRepository.updateFeatureReview');
+		}
+	}
 
-			const updateRes = await tx.execute(sql`
+	// Confere o polígono ajustado antes de gravar: precisa ser válido e tocar o lote do caso
+	async evaluateFeatureGeometry(runId: string, geomGeoJson: string, tx: DbExecutor) {
+		try {
+			const res = await tx.execute(sql`
+        WITH d AS (SELECT ST_SetSRID(ST_GeomFromGeoJSON(${geomGeoJson}::text), 4674) AS geom)
+        SELECT
+          ST_IsValid(d.geom) AS is_valid,
+          ST_IsValidReason(d.geom) AS valid_reason,
+          CASE WHEN ST_IsValid(d.geom) THEN ST_Area(ST_Intersection(d.geom, c.aoi_geom)) > 0 END AS touches_aoi
+        FROM d, analysis_runs r
+        JOIN analysis_cases c ON c.id = r.case_id
+        WHERE r.id = ${runId}::uuid
+      `);
+			const row = res.rows[0] as { is_valid: boolean; valid_reason: string; touches_aoi: boolean | null };
+			return { isValid: row.is_valid, validReason: row.valid_reason, touchesAoi: row.touches_aoi === true };
+		} catch (error) {
+			throw parseDatabaseError(error, 'RunRepository.evaluateFeatureGeometry');
+		}
+	}
+
+	// geomGeoJson null = voltar ao polígono detectado pelo sistema.
+	// Área, centro e a cópia do original são preenchidos pelo gatilho do banco (migration 0025).
+	async updateFeatureGeometry(
+		params: { runId: string; featureId: string; geomGeoJson: string | null; adjustedBy: string },
+		tx: DbExecutor,
+	) {
+		try {
+			const restoring = params.geomGeoJson === null;
+			const newGeom = restoring
+				? sql`COALESCE(${detectedFeatures.originalGeom}, ${detectedFeatures.geom})`
+				: sql`ST_SetSRID(ST_GeomFromGeoJSON(${params.geomGeoJson}::text), 4674)`;
+
+			await tx
+				.update(detectedFeatures)
+				.set({
+					geom: newGeom,
+					adjustedBy: restoring ? null : params.adjustedBy,
+					adjustedAt: restoring ? null : new Date(),
+				})
+				.where(and(eq(detectedFeatures.id, params.featureId), eq(detectedFeatures.runId, params.runId)));
+		} catch (error) {
+			throw parseDatabaseError(error, 'RunRepository.updateFeatureGeometry');
+		}
+	}
+
+	async findFeatureRow(runId: string, featureId: string, tx: DbExecutor) {
+		try {
+			const [row] = await tx
+				.select(featureColumns)
+				.from(detectedFeatures)
+				.leftJoin(users, eq(detectedFeatures.reviewedBy, users.id))
+				.where(and(eq(detectedFeatures.id, featureId), eq(detectedFeatures.runId, runId)))
+				.limit(1);
+			return row ?? null;
+		} catch (error) {
+			throw parseDatabaseError(error, 'RunRepository.findFeatureRow');
+		}
+	}
+
+	// Modelagem Física Seção 8.2: recalcula os totais da execução direto no PostgreSQL.
+	// Só é chamado com a execução travada em ready_for_review (ver lockRunForReview).
+	async recalculateRunAreas(runId: string, tx: DbExecutor) {
+		try {
+			const res = await tx.execute(sql`
         WITH agg AS (
           SELECT
             COALESCE(SUM(area_ha) FILTER (WHERE feature_class = 'deforestation' AND review_status <> 'dismissed_noise'), 0)::NUMERIC(14, 4) AS def_ha,
@@ -849,7 +921,7 @@ export class RunRepository {
             COUNT(*) FILTER (WHERE review_status <> 'dismissed_noise')::int AS active_cnt,
             COUNT(*) FILTER (WHERE review_status = 'dismissed_noise')::int AS dismissed_cnt
           FROM detected_features
-          WHERE run_id = ${params.runId}::uuid
+          WHERE run_id = ${runId}::uuid
         )
         UPDATE analysis_runs r
         SET
@@ -858,8 +930,7 @@ export class RunRepository {
           regrowth_ha      = agg.reg_ha,
           stable_ha        = GREATEST(0, COALESCE(r.valid_analyzed_ha, 0) - agg.def_ha - agg.deg_ha - agg.reg_ha)::NUMERIC(14, 4)
         FROM agg
-        WHERE r.id = ${params.runId}::uuid
-          AND r.status = 'ready_for_review'
+        WHERE r.id = ${runId}::uuid
         RETURNING
           r.valid_analyzed_ha::text,
           r.cloud_masked_ha::text,
@@ -871,84 +942,29 @@ export class RunRepository {
           agg.dismissed_cnt
       `);
 
-			const updatedRow = updateRes.rows[0] as
-				| {
-						valid_analyzed_ha: string | null;
-						cloud_masked_ha: string | null;
-						deforestation_ha: string | null;
-						degradation_ha: string | null;
-						regrowth_ha: string | null;
-						stable_ha: string | null;
-						active_cnt: number;
-						dismissed_cnt: number;
-				  }
-				| undefined;
+			const row = res.rows[0] as {
+				valid_analyzed_ha: string | null;
+				cloud_masked_ha: string | null;
+				deforestation_ha: string | null;
+				degradation_ha: string | null;
+				regrowth_ha: string | null;
+				stable_ha: string | null;
+				active_cnt: number;
+				dismissed_cnt: number;
+			};
 
-			const [featureRow] = await tx
-				.select({
-					id: detectedFeatures.id,
-					runId: detectedFeatures.runId,
-					featureSequence: detectedFeatures.featureSequence,
-					featureClass: detectedFeatures.featureClass,
-					areaHa: detectedFeatures.areaHa,
-					pixelCount: detectedFeatures.pixelCount,
-					meanNdviT0: detectedFeatures.meanNdviT0,
-					meanNdviT1: detectedFeatures.meanNdviT1,
-					meanDeltaNdvi: detectedFeatures.meanDeltaNdvi,
-					centroidLat: detectedFeatures.centroidLat,
-					centroidLon: detectedFeatures.centroidLon,
-					centroidUtmE: detectedFeatures.centroidUtmE,
-					centroidUtmN: detectedFeatures.centroidUtmN,
-					reviewStatus: detectedFeatures.reviewStatus,
-					dismissalReason: detectedFeatures.dismissalReason,
-					reviewedAt: detectedFeatures.reviewedAt,
-					createdAt: detectedFeatures.createdAt,
-					reviewerId: users.id,
-					reviewerFullName: users.fullName,
-					reviewerRegistrationCode: users.registrationCode,
-				})
-				.from(detectedFeatures)
-				.leftJoin(users, eq(detectedFeatures.reviewedBy, users.id))
-				.where(
-					and(
-						eq(detectedFeatures.id, params.featureId),
-						eq(detectedFeatures.runId, params.runId),
-					),
-				)
-				.limit(1);
-
-			const updatedSummary = buildAreaSummaryFromMetrics({
-				validAnalyzedHa:
-					updatedRow?.valid_analyzed_ha !== null && updatedRow?.valid_analyzed_ha !== undefined
-						? Number(updatedRow.valid_analyzed_ha)
-						: null,
-				cloudMaskedHa:
-					updatedRow?.cloud_masked_ha !== null && updatedRow?.cloud_masked_ha !== undefined
-						? Number(updatedRow.cloud_masked_ha)
-						: null,
-				deforestationHa:
-					updatedRow?.deforestation_ha !== null && updatedRow?.deforestation_ha !== undefined
-						? Number(updatedRow.deforestation_ha)
-						: null,
-				degradationHa:
-					updatedRow?.degradation_ha !== null && updatedRow?.degradation_ha !== undefined
-						? Number(updatedRow.degradation_ha)
-						: null,
-				regrowthHa:
-					updatedRow?.regrowth_ha !== null && updatedRow?.regrowth_ha !== undefined
-						? Number(updatedRow.regrowth_ha)
-						: null,
-				stableHa:
-					updatedRow?.stable_ha !== null && updatedRow?.stable_ha !== undefined
-						? Number(updatedRow.stable_ha)
-						: null,
-				activeFeatureCount: Number(updatedRow?.active_cnt ?? 0),
-				dismissedFeatureCount: Number(updatedRow?.dismissed_cnt ?? 0),
+			return buildAreaSummaryFromMetrics({
+				validAnalyzedHa: toNumberOrNull(row.valid_analyzed_ha),
+				cloudMaskedHa: toNumberOrNull(row.cloud_masked_ha),
+				deforestationHa: toNumberOrNull(row.deforestation_ha),
+				degradationHa: toNumberOrNull(row.degradation_ha),
+				regrowthHa: toNumberOrNull(row.regrowth_ha),
+				stableHa: toNumberOrNull(row.stable_ha),
+				activeFeatureCount: Number(row.active_cnt),
+				dismissedFeatureCount: Number(row.dismissed_cnt),
 			});
-
-			return { featureRow: featureRow!, updatedSummary };
 		} catch (error) {
-			throw parseDatabaseError(error, 'RunRepository.updateFeatureReviewAndRecalculateAreas');
+			throw parseDatabaseError(error, 'RunRepository.recalculateRunAreas');
 		}
 	}
 }

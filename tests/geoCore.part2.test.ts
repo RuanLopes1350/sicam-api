@@ -6,7 +6,6 @@ import {
 	applyMorphologicalOpeningCross3x3,
 	applyNativeLuminanceMtfSharpen,
 	buildAllowedDomainMask,
-	classifyMultitemporalNdvi,
 	computePairedCleanStretchBounds,
 	createCanonicalGrid,
 	dilateCross3x3,

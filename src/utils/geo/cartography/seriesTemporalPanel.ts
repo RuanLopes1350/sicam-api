@@ -1,5 +1,7 @@
 import { projectCoords } from '../projRegistry.js';
+import type { OsmRoad } from '../osmRoadsClient.js';
 import { DAMAGE_COLOR, LOT_COLOR } from './annotationStyle.js';
+import { type MapLine, renderBoundariesSvg, renderRoadsSvg } from './mapOverlays.js';
 import { formatDmsCoordinate } from './scaleAndLayout.js';
 
 // Painel temporal: a mesma moldura da AOI em cada ano (quadros comparáveis lado a lado), com etiqueta
@@ -21,6 +23,9 @@ export interface TemporalPanelInput {
 	refPoint?: [number, number];
 	// Anéis do dano ambiental; quando presentes, o perímetro da AOI vira o limite do lote (azul tracejado)
 	damageRings4674?: ReadonlyArray<ReadonlyArray<[number, number]>>;
+	// Estradas e limite municipal; usados só no mapa principal
+	roads?: readonly OsmRoad[] | null;
+	boundaries?: readonly MapLine[];
 }
 
 const GEO_STEPS_DEG = [5, 10, 15, 30, 60, 120, 300, 600].map((s) => s / 3600);
@@ -60,6 +65,9 @@ export function renderTemporalPanelSvg(p: TemporalPanelInput): string {
 	const damageSvg = damagePath
 		? `<path data-role="damage" d="${damagePath}" fill="none" stroke="${DAMAGE_COLOR}" stroke-width="${(fs * 0.17).toFixed(1)}" stroke-linejoin="round"/>`
 		: '';
+
+	const toPixel = (lon: number, lat: number) => toPx(...projectCoords('EPSG:4674', crs, lon, lat));
+	const overlaysSvg = renderRoadsSvg(p.roads ?? [], toPixel, fs) + renderBoundariesSvg(p.boundaries ?? [], toPixel, fs);
 
 	// Graticule geográfico: rótulos de longitude na borda inferior e de latitude na borda esquerda
 	const [lonBL, latBL] = projectCoords(crs, 'EPSG:4674', e0, n0);
@@ -128,6 +136,7 @@ export function renderTemporalPanelSvg(p: TemporalPanelInput): string {
 
 	return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${W} ${H}" style="font-family:'Liberation Sans',Arial,sans-serif;display:block;width:100%;height:100%">` +
 		`<image href="${p.jpegDataUri}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="none"/>` +
+		overlaysSvg +
 		`<path d="${path}" fill="none" stroke="${damagePath ? LOT_COLOR : (p.outlineColor ?? '#FFD400')}" stroke-width="${(fs * 0.14).toFixed(1)}" stroke-linejoin="round"${lotDash}/>` +
 		damageSvg +
 		refPointSvg +

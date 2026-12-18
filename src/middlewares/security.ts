@@ -74,9 +74,8 @@ export const securityPlugin = fp<SecurityPluginOptions>(async (app: FastifyInsta
 			'x-ratelimit-reset': true,
 			'retry-after': true,
 		},
-		keyGenerator: (request) => {
-			return request.authUser?.id ?? request.ip;
-		},
+		// O limite roda antes da autenticação, então a chave é sempre o IP de quem chama
+		keyGenerator: (request) => request.ip,
 		...(opts.dryRun || opts.useMemoryRateLimit ? {} : { redis: getRedis() }),
 	});
 });

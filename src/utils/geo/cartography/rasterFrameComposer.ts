@@ -136,8 +136,9 @@ export async function composePrintFramePngDataUri(params: {
 	targetHeightPx: number;
 }): Promise<string> {
 	const meta = await sharp(params.sourcePngBuffer).metadata();
-	const srcWidthPx = meta.width ?? 0;
-	const srcHeightPx = meta.height ?? 0;
+	// Todo PNG válido informa largura e altura
+	const srcWidthPx = meta.width!;
+	const srcHeightPx = meta.height!;
 
 	const canvas = sharp({
 		create: {
@@ -147,11 +148,6 @@ export async function composePrintFramePngDataUri(params: {
 			background: { r: 241, g: 245, b: 249, alpha: 1 },
 		},
 	});
-
-	if (srcWidthPx <= 0 || srcHeightPx <= 0) {
-		const fallbackBuf = await canvas.png({ compressionLevel: 9 }).toBuffer();
-		return `data:image/png;base64,${fallbackBuf.toString('base64')}`;
-	}
 
 	const plan = computeResamplePlan({
 		srcWidthPx,

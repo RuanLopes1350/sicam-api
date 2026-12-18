@@ -21,6 +21,8 @@ export interface ExportFeatureRecord {
 	dismissalReason: string | null;
 	reviewedBy: { id: string; fullName: string; registrationCode: string } | null;
 	reviewedAt: Date | null;
+	// Área detectada pelo sistema, quando alguém ajustou os vértices à mão
+	originalAreaHa?: number | null;
 }
 
 export interface GeneratedFileArtifact {
@@ -102,7 +104,8 @@ export function escapeXmlStrict(value: string | number | null | undefined): stri
 	if (value === null || value === undefined) {
 		return '';
 	}
-	return String(value).replace(/[&<>"']/g, (ch) => XML_ESCAPE_MAP[ch] ?? ch);
+	// A expressão só encontra os cinco caracteres que estão no mapa
+	return String(value).replace(/[&<>"']/g, (ch) => XML_ESCAPE_MAP[ch]!);
 }
 
 // Proteção contra CSV Formula Injection (OWASP) e quoting padrão RFC 4180
@@ -125,6 +128,14 @@ export function escapeCsvTextCell(value: string | null | undefined): string {
 		return `"${safe.replaceAll('"', '""')}"`;
 	}
 	return safe;
+}
+
+// Vazio quando o polígono não foi ajustado
+function formatOriginalArea(feature: ExportFeatureRecord): string {
+	if (feature.originalAreaHa === null || feature.originalAreaHa === undefined) {
+		return '';
+	}
+	return feature.originalAreaHa.toFixed(4);
 }
 
 // RF-27: Relatório CSV de todos os polígonos detectados (incluindo descartados para auditoria)
@@ -151,6 +162,7 @@ export function buildFeaturesCsvBuffer(
 		'centroide_utm_e',
 		'centroide_utm_n',
 		'srid_utm',
+		'area_original_ha',
 	].join(',');
 
 	const sorted = [...features].sort((a, b) => a.featureSequence - b.featureSequence);
@@ -182,6 +194,7 @@ export function buildFeaturesCsvBuffer(
 			f.centroidUtmE.toFixed(2),
 			f.centroidUtmN.toFixed(2),
 			String(utmSrid),
+			formatOriginalArea(f),
 		].join(',');
 
 		lines.push(row);
@@ -318,6 +331,7 @@ export function buildClassFeaturesGeoJsonBuffer(
 				featureClassLabel: meta.labelPt,
 				reviewStatus: f.reviewStatus,
 				areaHa: Number(f.areaHa.toFixed(4)),
+				areaOriginalHa: f.originalAreaHa ?? null,
 				pixelCount: f.pixelCount,
 				meanNdviT0: Number(f.meanNdviT0.toFixed(4)),
 				meanNdviT1: Number(f.meanNdviT1.toFixed(4)),
@@ -344,7 +358,8 @@ function formatKmlRingCoordinates(ring: readonly (readonly [number, number])[]):
 
 // Preserva anel externo (<outerBoundaryIs>) e buracos internos (<innerBoundaryIs>) em OGC KML 2.2
 function renderKmlPolygonXml(coordinates: readonly (readonly (readonly [number, number])[])[]): string {
-	const outerRing = coordinates[0] ?? [];
+	// Todo polígono tem pelo menos o anel externo
+	const outerRing = coordinates[0]!;
 	const outerXml = `<outerBoundaryIs><LinearRing><coordinates>${formatKmlRingCoordinates(outerRing)}</coordinates></LinearRing></outerBoundaryIs>`;
 	const innerXml = coordinates
 		.slice(1)
@@ -361,7 +376,7 @@ function renderKmlExtendedData(entries: ReadonlyArray<readonly [string, string |
 	const dataXml = entries
 		.map(
 			([key, val]) =>
-				`      <Data name="${escapeXmlStrict(key)}"><value>${escapeXmlStrict(val ?? '')}</value></Data>`,
+				`      <Data name="${escapeXmlStrict(key)}"><value>${escapeXmlStrict(val)}</value></Data>`,
 		)
 		.join('\n');
 	return `    <ExtendedData>\n${dataXml}\n    </ExtendedData>`;
@@ -448,6 +463,7 @@ export function buildClassFeaturesKmlBuffer(
 				['classe', meta.labelPt],
 				['status_revisao', f.reviewStatus],
 				['area_ha', f.areaHa.toFixed(4)],
+				['area_original_ha', formatOriginalArea(f)],
 				['contagem_pixels', f.pixelCount],
 				['ndvi_medio_t0', f.meanNdviT0.toFixed(4)],
 				['ndvi_medio_t1', f.meanNdviT1.toFixed(4)],
