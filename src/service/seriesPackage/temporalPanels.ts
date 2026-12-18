@@ -17,6 +17,7 @@ import { epochDateLabel, anchorPanelTitle, numberOrNull, sensorLabel, sha256, to
 import type { FileCollector } from './packageFiles.js';
 import type { LoadedSeries } from './packageTypes.js';
 import { focusBoundsFor, type FocusMode, type SceneImageSet } from './sceneImages.js';
+import { cropSharpImage } from './sharpImages.js';
 
 export interface TemporalPanels {
 	// Moldura dos painéis (a das imagens avulsas, ou uma de 2x quando aquela é nativa)
@@ -92,22 +93,38 @@ export async function buildTemporalPanels(
 
 	for (const year of years) {
 		const epoch = epochByYear.get(year);
-		const clean = frame.upscale >= 2 ? cleanByYear.get(year)! : await renderCleanScenePng(rasterByYear.get(year)!, panelFrame);
-		const jpg = await toJpegBuffer(clean);
-		jpgByYear.set(year, jpg);
 		const forestCoverPct = numberOrNull(epoch?.forestCoverPct);
+		const sharpImage = images.sharpByYear.get(year);
+		const analysisDate = epochDateLabel(epoch?.acquiredAt, year);
+
+		// Com imagem de 2 m, o quadro mostra ela; a Sentinel-2 (10 m) só alimenta o cálculo da mata
+		let jpg: Buffer;
+		let shown = { widthPx: panelFrame.widthPx, heightPx: panelFrame.heightPx };
+		let label = `${sensorLabel(epoch?.provider ?? null).split(' ')[0]} · ${analysisDate}`;
+		let subLabel = forestCoverPct === null ? undefined : `Mata na AOI ${formatAreaPtBr(forestCoverPct, 0)}%`;
+		if (sharpImage) {
+			const cropped = await cropSharpImage(sharpImage, panelFrame.bboxUtm);
+			jpg = await toJpegBuffer(cropped.png);
+			shown = { widthPx: cropped.widthPx, heightPx: cropped.heightPx };
+			label = `${sharpImage.sensor.split(' ')[0]} · ${toBrazilianDate(sharpImage.acquiredAt)}`;
+			subLabel = forestCoverPct === null ? undefined : `Mata na AOI ${formatAreaPtBr(forestCoverPct, 0)}% (Sentinel-2, ${analysisDate})`;
+		} else {
+			const clean = frame.upscale >= 2 ? cleanByYear.get(year)! : await renderCleanScenePng(rasterByYear.get(year)!, panelFrame);
+			jpg = await toJpegBuffer(clean);
+		}
+		jpgByYear.set(year, jpg);
 		items.push({
 			year,
 			svg: renderTemporalPanelSvg({
 				jpegDataUri: `data:image/jpeg;base64,${jpg.toString('base64')}`,
-				widthPx: panelFrame.widthPx,
-				heightPx: panelFrame.heightPx,
+				widthPx: shown.widthPx,
+				heightPx: shown.heightPx,
 				bboxUtm: panelFrame.bboxUtm,
 				utmSrid: first.utmSrid,
 				aoiRings4674: aoiRings,
 				damageRings4674: damageRings,
-				label: `${sensorLabel(epoch?.provider ?? null).split(' ')[0]} · ${epochDateLabel(epoch?.acquiredAt, year)}`,
-				subLabel: forestCoverPct === null ? undefined : `Mata na AOI ${formatAreaPtBr(forestCoverPct, 0)}%`,
+				label,
+				subLabel,
 				nameForClip: `t${year}`,
 			}),
 		});

@@ -74,7 +74,7 @@ describe('folhas por ano e de comparação', () => {
 
 		expect(html).not.toContain('Papel na série');
 		expect(html).toContain('- / -');
-		expect(html).toContain('<td>Nuvem na AOI</td><td>-</td>');
+		expect(html).toContain('<td>Nuvem na AOI (cena do cálculo)</td><td>-</td>');
 		expect(html).toContain('<td>Mata na AOI (NDVI)</td><td>-</td>');
 	});
 
@@ -209,6 +209,49 @@ describe('carta principal e croqui de acesso', () => {
 
 		expect(html).toContain('Dano ambiental de ');
 		expect(html).not.toContain('Ponto de referência (centro da AOI)');
+	});
+
+	describe('destaque da área: dano delimitado ou desmatamento detectado', () => {
+		const detected = { ...automaticAreas, suppression: { fromDate: '31/07/2022', toDate: '21/07/2023', areaHa: 0.6012 } };
+		const mainWith = (common: SheetCommon, areas: typeof automaticAreas) =>
+			buildMainSheet(common, {
+				mapSvg: '<svg id="map"></svg>', sketchSvg: '<svg id="sketch"></svg>', roadsAvailable: true,
+				referenceLabel: 'Imagem de referência', outcomeLabel: 'Resultado', automaticAreas: areas,
+			});
+
+		it('sem dano delimitado, destaca o desmatamento detectado, com período e aviso de revisão', () => {
+			const html = mainWith(makeCommon(), detected);
+
+			expect(html).toContain('Desmatamento detectado (indicativo)');
+			expect(html).toContain('0,6012 ha');
+			expect(html).toContain('Floresta suprimida entre 31/07/2022 a 21/07/2023.');
+			expect(html).toContain('confirmar na revisão do analista');
+			expect(html).not.toContain('Área do dano ambiental');
+		});
+
+		it('com dano delimitado, o destaque é só o do dano (as áreas nunca se misturam)', () => {
+			const html = mainWith(makeCommon({ damage }), detected);
+
+			expect(html).toContain('Área do dano ambiental');
+			expect(html).not.toContain('Desmatamento detectado (indicativo)');
+		});
+
+		it('sem dano e sem desmatamento detectado, não há destaque nenhum', () => {
+			const html = mainWith(makeCommon(), automaticAreas);
+
+			expect(html).not.toContain('Desmatamento detectado (indicativo)');
+			expect(html).not.toContain('Área do dano ambiental');
+		});
+
+		it('o resumo da série segue a mesma regra', () => {
+			const summary = {
+				status: 'ready_for_review', strategy: 'Voltar até achar mata', referenceYear: 2024, presetName: 'TECHNICAL_STANDARD',
+				engineVersion: '1.0.0', planNotes: [], planOutcomeLabel: 'ok', epochs: [], comparisons: [], anchor: null,
+			};
+
+			expect(buildSummarySheet(makeCommon(), { ...summary, automaticAreas: detected })).toContain('Desmatamento detectado (indicativo)');
+			expect(buildSummarySheet(makeCommon({ damage }), { ...summary, automaticAreas: detected })).not.toContain('Desmatamento detectado (indicativo)');
+		});
 	});
 
 	it('croqui indica se a base viária estava disponível e monta o subtítulo sem município', () => {

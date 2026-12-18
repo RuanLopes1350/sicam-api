@@ -588,7 +588,7 @@ describe('Task API-10 - Pacote Técnico .zip, Cadeia SHA-256, Congelamento e Int
 	});
 
 	it('deve impor RBAC, Idempotency-Key e travas de estado, além de recuperar de falha transitória sem congelar', async () => {
-		// A emissão exige dano marcado (regra coberta em emission.integration.test.ts)
+		// O dano é opcional para emitir (regra coberta em emission.integration.test.ts); aqui vai marcado para a carta sair com ele
 		await markDamage(caseId);
 
 		// Auditor e Admin não podem disparar exportação -> 403

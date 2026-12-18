@@ -5,7 +5,7 @@ import { toBrazilianDate } from '../../utils/geo/cartography/areaStatements.js';
 import { accessSketchBboxUtm, renderAccessSketchSvg } from '../../utils/geo/cartography/accessSketch.js';
 import { buildMainSheet, type SheetCommon } from '../../utils/geo/cartography/seriesPlates.js';
 import { renderTemporalPanelSvg } from '../../utils/geo/cartography/seriesTemporalPanel.js';
-import { CBERS_SOURCE_LABEL } from '../../utils/geo/cbersClient.js';
+import { CBERS_FUSED_BY_SICAM_LABEL, CBERS_SOURCE_LABEL } from '../../utils/geo/cbersClient.js';
 import { fetchOsmRoads } from '../../utils/geo/osmRoadsClient.js';
 import { projectCoords } from '../../utils/geo/projRegistry.js';
 import cbersImageService, { buildCbersFrameRequest } from '../cbersImageService.js';
@@ -14,6 +14,7 @@ import type { FileCollector } from './packageFiles.js';
 import type { Bbox, LoadedSeries, Sheet } from './packageTypes.js';
 import type { SceneImageSet } from './sceneImages.js';
 import type { TemporalPanels } from './temporalPanels.js';
+import { cropSharpImage } from './sharpImages.js';
 import type { buildAutomaticAreas } from './seriesSheets.js';
 
 // Caixa em graus (oeste, sul, leste, norte) de uma caixa UTM
@@ -21,6 +22,44 @@ function utmBboxToGeographic(utmSrid: number, bbox: Bbox): Bbox {
 	const [lonA, latA] = projectCoords(`EPSG:${utmSrid}`, 'EPSG:4674', bbox[0], bbox[1]);
 	const [lonB, latB] = projectCoords(`EPSG:${utmSrid}`, 'EPSG:4674', bbox[2], bbox[3]);
 	return [Math.min(lonA, lonB), Math.min(latA, latB), Math.max(lonA, lonB), Math.max(latA, latB)];
+}
+
+interface MainImage {
+	png: Buffer;
+	widthPx: number;
+	heightPx: number;
+	acquiredAt: string;
+	sensor: string;
+}
+
+// Imagem de fundo do mapa principal. Na escolha automática reaproveita a de 2 m já baixada para o ano de
+// referência; com uma cena escolhida pelo analista, busca essa cena.
+async function findMainImage(
+	choice: string,
+	images: SceneImageSet,
+	referenceYear: number,
+	frame: { utmSrid: number; bboxUtm: Bbox; targetDate: string },
+): Promise<MainImage | null> {
+	const downloaded = choice === 'auto' ? images.sharpByYear.get(referenceYear) : undefined;
+	if (downloaded) {
+		const cropped = await cropSharpImage(downloaded, frame.bboxUtm);
+		return { ...cropped, acquiredAt: downloaded.acquiredAt, sensor: downloaded.sensor };
+	}
+	const found = await cbersImageService.findImage({
+		choice,
+		request: buildCbersFrameRequest(frame.utmSrid, frame.bboxUtm),
+		targetDate: frame.targetDate,
+	});
+	if (!found) {
+		return null;
+	}
+	return {
+		png: found.png,
+		widthPx: found.widthPx,
+		heightPx: found.heightPx,
+		acquiredAt: found.acquiredAt,
+		sensor: found.fusedBySicam ? CBERS_FUSED_BY_SICAM_LABEL : CBERS_SOURCE_LABEL,
+	};
 }
 
 export async function buildMainSheetEntry(params: {
@@ -51,9 +90,9 @@ export async function buildMainSheetEntry(params: {
 	// Todo ano da série já teve a miniatura guardada ao montar o quadro temporal.
 	const referenceYear = years[years.length - 1]!;
 	const referenceEpoch = epochByYear.get(referenceYear);
-	const cbersImage = await cbersImageService.findImage({
-		choice: params.mainImageChoice,
-		request: buildCbersFrameRequest(first.utmSrid, panelFrame.bboxUtm),
+	const cbersImage = await findMainImage(params.mainImageChoice, images, referenceYear, {
+		utmSrid: first.utmSrid,
+		bboxUtm: panelFrame.bboxUtm,
 		targetDate: sceneDateOfYear(epochs, referenceYear),
 	});
 	const background = cbersImage
@@ -61,7 +100,7 @@ export async function buildMainSheetEntry(params: {
 				jpeg: await toJpegBuffer(cbersImage.png),
 				widthPx: cbersImage.widthPx,
 				heightPx: cbersImage.heightPx,
-				sensor: CBERS_SOURCE_LABEL,
+				sensor: cbersImage.sensor,
 				date: toBrazilianDate(cbersImage.acquiredAt),
 				subLabel: 'Imagem principal',
 			}

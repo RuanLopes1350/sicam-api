@@ -41,6 +41,11 @@ export function buildManifest(input: ManifestInput): Record<string, unknown> {
 		highResolution: {
 			source: 'CBERS-4A/WPM (INPE) e, na falta, Esri Wayback (World Imagery)',
 			attribution: 'INPE (CBERS-4A). Esri, Maxar, Earthstar Geographics e comunidade de usuários GIS (Wayback)',
+			processing:
+				'Anos de 2023 em diante: imagem colorida de 2 m publicada pelo INPE (coleção fusionada), recortada na moldura. ' +
+				'Anos de 2020 a 2022: o INPE publica a banda pancromática (2 m) e as cores (8 m) separadas; o SICAM as funde ' +
+				'(injeção aditiva de detalhe da pancromática nas cores, com ajuste de contraste pelos percentis de 2% e 99,8%) e recorta na moldura. ' +
+				'A estimativa de nuvem de cada item é automática e aproximada. A cena de cada item está identificada em sceneId.',
 			items: input.highRes.items,
 			notes: input.highRes.notes,
 		},

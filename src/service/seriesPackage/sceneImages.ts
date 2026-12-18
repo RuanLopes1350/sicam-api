@@ -18,6 +18,7 @@ import { buildHighResImages } from '../seriesHighResImages.js';
 import { sceneDateOfYear } from '../seriesPackageFormat.js';
 import type { FileCollector } from './packageFiles.js';
 import type { Bbox, LoadedSeries, Rings } from './packageTypes.js';
+import { type SharpYearImage, unionBbox } from './sharpImages.js';
 
 export type FocusMode = 'aoi' | 'contexto';
 
@@ -29,6 +30,8 @@ export interface SceneImageSet {
 	damageRings: Rings | undefined;
 	worldFile: string;
 	cleanByYear: Map<number, Buffer>;
+	// Imagem nítida (CBERS de 2 m) de cada ano que a tem; preenchida por addHighResolutionImages
+	sharpByYear: Map<number, SharpYearImage>;
 }
 
 // Foco no lote (AOI + margem) ou, no modo "contexto", o raster inteiro
@@ -67,7 +70,7 @@ export async function renderSceneImages(
 		files.addPngWithWorldFile(`${base}_cena_limpa.png`, clean, worldFile);
 		files.addPngWithWorldFile(`${base}_mascara_aoi.png`, await renderAoiMaskScenePng(clean, aoiRings, frame), worldFile);
 	}
-	return { frame, gridBbox, aoiRings, damageRings, worldFile, cleanByYear };
+	return { frame, gridBbox, aoiRings, damageRings, worldFile, cleanByYear, sharpByYear: new Map() };
 }
 
 // Imagens de alta resolução (CBERS-4A ou Wayback), uma por ano, na mesma moldura
@@ -76,12 +79,15 @@ export async function addHighResolutionImages(
 	images: SceneImageSet,
 	files: FileCollector,
 	useHighRes: boolean,
+	// Moldura das pranchas de verificação: a imagem de 2 m é baixada uma vez cobrindo esta e a das imagens avulsas
+	sheetMapBboxUtm: Bbox,
 ) {
 	const { first, years, epochs } = data;
 	const highRes = await buildHighResImages({
 		years: useHighRes ? years : [],
 		dateOfYear: (year) => sceneDateOfYear(epochs, year),
 		frame: images.frame,
+		fetchBboxUtm: unionBbox(images.frame.bboxUtm, sheetMapBboxUtm),
 		utmSrid: first.utmSrid,
 		aoiRings: images.aoiRings,
 		aoiCenterLonLat: first.aoiCenterLonLat,
@@ -89,6 +95,9 @@ export async function addHighResolutionImages(
 	});
 	for (const file of highRes.files) {
 		files.add(file.path, file.buffer, file.mimeType);
+	}
+	for (const [year, image] of highRes.images) {
+		images.sharpByYear.set(year, image);
 	}
 	return highRes;
 }

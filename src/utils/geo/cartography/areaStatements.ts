@@ -1,6 +1,7 @@
 // Como as áreas aparecem na carta. São dois tipos que nunca podem ser misturados nem somados:
 // 1. a área do dano ambiental, delimitada pelo analista (é a que vale);
 // 2. as áreas calculadas por satélite (indicativas), cada uma sempre acompanhada da data da imagem.
+// O dano delimitado é opcional. Sem ele, o destaque da carta é a área de floresta suprimida detectada por satélite.
 import { escapeHtmlStrict } from './plateTemplateHtml.js';
 import { formatAreaPtBr } from './scaleAndLayout.js';
 
@@ -64,6 +65,18 @@ export function buildAutomaticAreaRows(areas: AutomaticAreas): Array<[string, st
 // Destaque da área delimitada pelo analista
 export function damageHighlightHtml(damageAreaHa: number): string {
 	return `<div class="box damage-highlight"><h4>Área do dano ambiental</h4><div class="damage-area">${formatAreaPtBr(damageAreaHa, 4)} ha</div></div>`;
+}
+
+export const DETECTED_HIGHLIGHT_TITLE = 'Desmatamento detectado (indicativo)';
+export const DETECTED_HIGHLIGHT_NOTE = 'Detectado automaticamente por satélite; confirmar na revisão do analista.';
+
+// Destaque usado quando não há dano delimitado: a floresta suprimida que a série detectou, com o período das imagens
+export function detectedHighlightHtml(suppression: AutomaticAreas['suppression']): string {
+	if (!suppression) {
+		return '';
+	}
+	const period = `${suppression.fromDate} a ${suppression.toDate}`;
+	return `<div class="box detected-highlight"><h4>${DETECTED_HIGHLIGHT_TITLE}</h4><div class="damage-area">${formatAreaPtBr(suppression.areaHa, 4)} ha</div><div class="auto-note">Floresta suprimida entre ${escapeHtmlStrict(period)}. ${DETECTED_HIGHLIGHT_NOTE}</div></div>`;
 }
 
 export function automaticAreasBoxHtml(rows: ReadonlyArray<[string, string]>): string {

@@ -95,7 +95,7 @@ describe('pacote da série: cenários do orquestrador', () => {
 		mocks.storage.getPrivateObjectBytes.mockImplementation(async () => ({ buffer: png }));
 		mocks.branding.loadBrandInfo.mockResolvedValue({ name: 'SICAM', subtitle: null, logoDataUri: null });
 		mocks.cbers.findImage.mockResolvedValue(null);
-		mocks.highRes.mockResolvedValue({ files: [{ path: 'anos/2022/2022_alta_resolucao.jpg', buffer: Buffer.from('jpg'), mimeType: 'image/jpeg' }], items: [], notes: [] });
+		mocks.highRes.mockResolvedValue({ files: [{ path: 'anos/2022/2022_alta_resolucao.jpg', buffer: Buffer.from('jpg'), mimeType: 'image/jpeg' }], items: [], notes: [], images: new Map() });
 		mocks.roads.mockResolvedValue([]);
 		mocks.pdf.mockImplementation(async (_html: string, count: number) => ({
 			pdfBuffer: Buffer.from('%PDF'), pdfSha256: 'pdfsha', sheetPngs: Array.from({ length: count }, () => Buffer.from('png')),
@@ -182,12 +182,63 @@ describe('pacote da série: cenários do orquestrador', () => {
 	});
 
 	it('mostra o fundo CBERS no mapa principal quando há imagem', async () => {
-		mocks.cbers.findImage.mockResolvedValue({ png, widthPx: 60, heightPx: 60, acquiredAt: '2024-07-10', sceneId: 'c', validPct: 100, bboxUtm: [0, 0, 1, 1] });
+		mocks.cbers.findImage.mockResolvedValue({ png, widthPx: 60, heightPx: 60, acquiredAt: '2024-07-10', sceneId: 'c', validPct: 100, cloudPct: 0, fusedBySicam: false, bboxUtm: [0, 0, 1, 1] });
 
 		await buildSeriesPackage('s1', OPTIONS);
 
 		expect(mocks.cbers.findImage).toHaveBeenCalledWith(expect.objectContaining({ choice: 'auto' }));
 		expect(mocks.pdf.mock.calls[0]![0]).toContain('CBERS');
+	});
+
+	it('com imagem de 2 m para os anos, usa ela nos quadros, nas pranchas e no mapa principal e cita a fonte certa', async () => {
+		const sharpImage = (sensor: string, acquiredAt: string) => ({
+			png, bboxUtm: [WEST - 1_000, SOUTH - 1_000, WEST + SIDE_M + 1_000, SOUTH + SIDE_M + 1_000], widthPx: 60, heightPx: 60,
+			sensor, acquiredAt, sceneId: 'cena', cloudPct: 1,
+		});
+		const FUSED = 'CBERS-4A/WPM 2 m (INPE), fusão feita pelo SICAM';
+		mocks.highRes.mockResolvedValue({
+			files: [], items: [], notes: [],
+			images: new Map([[2022, sharpImage(FUSED, '2022-08-05')], [2023, sharpImage('CBERS-4A/WPM 2 m (INPE)', '2023-07-12')], [2024, sharpImage('CBERS-4A/WPM 2 m (INPE)', '2024-08-18')]]),
+		});
+
+		await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
+
+		const html = mocks.pdf.mock.calls[0]![0] as string;
+		// Rodapé: cita o CBERS, a fusão do SICAM e a Sentinel-2 só como cálculo
+		expect(html).toContain('CBERS-4A/WPM 2 m INPE (2022-2024, fusão pelo SICAM em 2022); Sentinel-2 L2A (2022-2024, cálculo)');
+		// Prancha do ano: a imagem do mapa e a cena do cálculo aparecem separadas
+		expect(html).toContain('<td>Imagem do mapa</td><td>CBERS-4A/WPM 2 m (INPE) · 2023-07-12</td>');
+		expect(html).toContain('<td>Cena do cálculo</td>');
+		// Quadro temporal: a legenda do painel traz a data do CBERS e a da Sentinel-2 que fez a conta
+		expect(html).toContain('(Sentinel-2, 20/07/2023)');
+		// O mapa principal reaproveita a imagem já baixada, sem nova busca
+		expect(mocks.cbers.findImage).not.toHaveBeenCalled();
+	});
+
+	it('imagem de 2 m sem fusão do SICAM e ano sem percentual de mata: rodapé sem nota de fusão e painel sem legenda de mata', async () => {
+		mocks.series.findDetailById.mockResolvedValue(detail({ epochs: [epoch(2022, { forestCoverPct: null }), epoch(2023), epoch(2024)] }));
+		mocks.highRes.mockResolvedValue({
+			files: [], items: [], notes: [],
+			images: new Map([[2022, {
+				png, bboxUtm: [WEST - 1_000, SOUTH - 1_000, WEST + SIDE_M + 1_000, SOUTH + SIDE_M + 1_000], widthPx: 60, heightPx: 60,
+				sensor: 'CBERS-4A/WPM 2 m (INPE)', acquiredAt: '2022-08-05', sceneId: 'cena', cloudPct: 0,
+			}]]),
+		});
+
+		await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
+
+		const html = mocks.pdf.mock.calls[0]![0] as string;
+		expect(html).toContain('CBERS-4A/WPM 2 m INPE (2022); Sentinel-2 L2A (2022-2024, cálculo)');
+		expect(html).not.toContain('fusão pelo SICAM em');
+	});
+
+	it('mapa principal com cena escolhida pelo analista cita a fusão do SICAM quando a cena é da coleção L4', async () => {
+		mocks.cbers.findImage.mockResolvedValue({ png, widthPx: 60, heightPx: 60, acquiredAt: '2022-08-05', sceneId: 'c', validPct: 100, cloudPct: 0, fusedBySicam: true, bboxUtm: [0, 0, 1, 1] });
+
+		await buildSeriesPackage('s1', { ...OPTIONS, mainImage: 'cena-escolhida' });
+
+		expect(mocks.cbers.findImage).toHaveBeenCalledWith(expect.objectContaining({ choice: 'cena-escolhida' }));
+		expect(mocks.pdf.mock.calls[0]![0]).toContain('fusão feita pelo SICAM');
 	});
 
 	it('âncora legal (2008) com imagem íntegra gera o painel "Âncora legal"; âncora sem imagem é omitida', async () => {

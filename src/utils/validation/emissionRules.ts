@@ -1,10 +1,11 @@
 // Regras que precisam estar atendidas antes de emitir qualquer carta (execução ou série).
 // A identificação do responsável NÃO entra: ainda não há acesso ao cadastro e ela pode sair em branco.
+// O dano ambiental também NÃO entra: descobrir a área do dano é justamente o que a análise faz. Sem dano
+// delimitado pelo analista, a carta destaca a área detectada por satélite (indicativa).
 // A validade das geometrias é garantida pelo próprio banco (CHECK ST_IsValid), então não é repetida aqui.
 import { DomainError } from '../helpers/domainError.js';
 
 export interface EmissionFields {
-	hasDamage: boolean;
 	municipalityName: string | null;
 	stateUf: string | null;
 }
@@ -17,14 +18,6 @@ export interface EmissionBlocker {
 
 export function findEmissionBlockers(fields: EmissionFields): EmissionBlocker[] {
 	const blockers: EmissionBlocker[] = [];
-
-	if (!fields.hasDamage) {
-		blockers.push({
-			field: 'damageGeoJson',
-			reason: 'DAMAGE_NOT_MARKED',
-			message: 'marque o dano ambiental na tela do caso',
-		});
-	}
 
 	if (!fields.municipalityName || !fields.stateUf?.trim()) {
 		blockers.push({

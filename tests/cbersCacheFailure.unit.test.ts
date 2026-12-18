@@ -22,7 +22,7 @@ describe('cache do recorte CBERS', () => {
 	beforeEach(() => {
 		vi.resetAllMocks();
 		mocks.search.mockResolvedValue([{ id: 'cena-1', acquiredAt: '2024-07-10', imageHref: 'https://data.inpe.br/a.tif' }]);
-		mocks.read.mockResolvedValue({ png: Buffer.from('png'), validPct: 100 });
+		mocks.read.mockResolvedValue({ png: Buffer.from('png'), validPct: 100, cloudPct: 0 });
 		mocks.storage.getPrivateObjectBytes.mockRejectedValue(new Error('não existe'));
 	});
 

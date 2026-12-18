@@ -8,6 +8,7 @@ import {
 	automaticAreasBoxHtml,
 	buildAutomaticAreaRows,
 	damageHighlightHtml,
+	detectedHighlightHtml,
 	SUPPORT_MATERIAL_NOTE,
 } from './areaStatements.js';
 import { escapeHtmlStrict } from './plateTemplateHtml.js';
@@ -59,6 +60,7 @@ table.vtx td:first-child { color: #475569; padding-right: 1.5mm; }
 .cell { position: relative; min-height: 0; min-width: 0; display: flex; align-items: center; justify-content: center; background: #F1F5F9; }
 .cell svg { max-width: 100%; max-height: 100%; }
 .damage-highlight { border: .7mm solid ${DAMAGE_COLOR}; }
+.detected-highlight { border: .7mm dashed #475569; }
 .damage-area { font-size: 5.4mm; font-weight: 800; }
 table.kv.auto td:first-child { width: 62%; }
 .auto-note { font-size: 2.3mm; color: #475569; margin-top: 1mm; }
@@ -190,20 +192,37 @@ function mapLegend(common: SheetCommon): string {
 
 export function buildYearSheet(
 	common: SheetCommon,
-	d: { year: number; sensor: string; acquiredAt: string; cloudPct: number | null; forestCoverPct: number | null; role: string | null },
+	d: {
+		year: number;
+		sensor: string;
+		acquiredAt: string;
+		cloudPct: number | null;
+		forestCoverPct: number | null;
+		role: string | null;
+		// Imagem de 2 m mostrada no mapa, quando é outra que a cena do cálculo (Sentinel-2)
+		shownImage?: { sensor: string; acquiredAt: string };
+	},
 	panelSvg: string,
 ): string {
-	const rows: Array<[string, string]> = [
-		['Ano / cena', `${d.year} · ${d.acquiredAt}`],
-		['Sensor', d.sensor],
-		['Nuvem na AOI', d.cloudPct != null ? `${formatAreaPtBr(d.cloudPct, 1)}%` : '-'],
+	const rows: Array<[string, string]> = d.shownImage
+		? [
+				['Ano', String(d.year)],
+				['Imagem do mapa', `${d.shownImage.sensor} · ${d.shownImage.acquiredAt}`],
+				['Cena do cálculo', `${d.sensor} · ${d.acquiredAt}`],
+			]
+		: [
+				['Ano / cena', `${d.year} · ${d.acquiredAt}`],
+				['Sensor', d.sensor],
+			];
+	rows.push(
+		['Nuvem na AOI (cena do cálculo)', d.cloudPct != null ? `${formatAreaPtBr(d.cloudPct, 1)}%` : '-'],
 		['Mata na AOI (NDVI)', d.forestCoverPct != null ? `${formatAreaPtBr(d.forestCoverPct, 1)}%` : '-'],
-	];
+	);
 	if (d.role) rows.push(['Papel na série', d.role]);
 	return chrome(
 		common,
 		`Cena de ${d.year} · ${common.title}`,
-		`Carta-Imagem da série · ${d.acquiredAt}`,
+		`Carta-Imagem da série · ${d.shownImage?.acquiredAt ?? d.acquiredAt}`,
 		`<div class="body"><div class="col-map">${panelSvg}<div style="margin-top:2.5mm">${verticesBox(common)}</div></div>${infoBlocks(common, rows, mapLegend(common))}</div>`,
 	);
 }
@@ -301,7 +320,7 @@ export function buildSummarySheet(common: SheetCommon, d: SummaryData): string {
 	const cmpRows = d.comparisons
 		.map((c) => `<tr><td>${escapeHtmlStrict(c.label)}</td><td>${f(c.deforestationHa)}</td><td>${f(c.degradationHa)}</td><td>${f(c.regrowthHa)}</td></tr>`)
 		.join('');
-	const damageBox = common.damage ? damageHighlightHtml(common.damage.areaHa) : '';
+	const damageBox = common.damage ? damageHighlightHtml(common.damage.areaHa) : detectedHighlightHtml(d.automaticAreas.suppression);
 	const automaticBox = automaticAreasBoxHtml(buildAutomaticAreaRows(d.automaticAreas));
 	const anchor = d.anchor ? anchorNoteBox(d.anchor) : '';
 	const notes = d.planNotes.map((n) => `<li>${escapeHtmlStrict(n)}</li>`).join('');
@@ -385,7 +404,7 @@ export interface MainSheetData {
 // Carta principal (uma folha): mapa grande da referência com a AOI e o ponto de referência, localização no estado,
 // croqui de acesso, legenda, vértices, resultado da série, elaboração e identificação do responsável.
 export function buildMainSheet(common: SheetCommon, d: MainSheetData): string {
-	const damageBox = common.damage ? damageHighlightHtml(common.damage.areaHa) : '';
+	const damageBox = common.damage ? damageHighlightHtml(common.damage.areaHa) : detectedHighlightHtml(d.automaticAreas.suppression);
 	const automaticBox = automaticAreasBoxHtml(buildAutomaticAreaRows(d.automaticAreas));
 	return chrome(
 		common,

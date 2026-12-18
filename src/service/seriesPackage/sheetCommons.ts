@@ -6,7 +6,9 @@ import { listPerimeterVertices, listPlateVertices } from '../../utils/geo/cartog
 import type { LockedCartographicFrame } from '../../utils/geo/cartography/scaleAndLayout.js';
 import type { SheetCommon } from '../../utils/geo/cartography/seriesPlates.js';
 import { landsatImageryLabel, listAnchors, sha256 } from '../seriesPackageFormat.js';
+import { CBERS_FUSED_BY_SICAM_LABEL } from '../../utils/geo/cbersClient.js';
 import type { LoadedSeries } from './packageTypes.js';
+import type { SharpYearImage } from './sharpImages.js';
 
 // Impressão digital do pacote: série, execuções e rasters usados. Muda se qualquer entrada mudar.
 export function computeFingerprint(data: LoadedSeries): string {
@@ -19,11 +21,25 @@ export function computeFingerprint(data: LoadedSeries): string {
 	);
 }
 
-// Ex.: "Sentinel-2 L2A (2021-2025); Landsat (2008)"
-function buildImageryLine(data: LoadedSeries, anchors: readonly SeriesAnchorSummary[]): string {
+// Anos em forma de faixa: "2021-2026" (ou um ano só)
+function yearRange(years: readonly number[]): string {
+	const first = Math.min(...years);
+	const last = Math.max(...years);
+	return first === last ? String(first) : `${first}-${last}`;
+}
+
+// Ex.: "CBERS-4A/WPM 2 m INPE (2021-2026, fusão pelo SICAM em 2021-2022); Sentinel-2 L2A (2021-2026, cálculo); Landsat (2008)"
+function buildImageryLine(data: LoadedSeries, anchors: readonly SeriesAnchorSummary[], sharpByYear: ReadonlyMap<number, SharpYearImage>): string {
 	const sensorYears = data.epochs.filter((epoch) => epoch.status === 'selected' && epoch.acquiredAt).map((epoch) => epoch.year);
-	const range = sensorYears.length ? `(${Math.min(...sensorYears)}-${Math.max(...sensorYears)})` : '';
-	return `Sentinel-2 L2A ${range}${landsatImageryLabel(anchors)}`;
+	const range = sensorYears.length ? yearRange(sensorYears) : '';
+	const landsat = landsatImageryLabel(anchors);
+	if (sharpByYear.size === 0) {
+		return `Sentinel-2 L2A ${range ? `(${range})` : ''}${landsat}`;
+	}
+	const sharpYears = [...sharpByYear.keys()];
+	const fusedYears = [...sharpByYear].filter(([, image]) => image.sensor === CBERS_FUSED_BY_SICAM_LABEL).map(([year]) => year);
+	const fusedNote = fusedYears.length ? `, fusão pelo SICAM em ${yearRange(fusedYears)}` : '';
+	return `CBERS-4A/WPM 2 m INPE (${yearRange(sharpYears)}${fusedNote}); Sentinel-2 L2A (${range}, cálculo)${landsat}`;
 }
 
 export interface SheetCommonOptions {
@@ -32,12 +48,14 @@ export interface SheetCommonOptions {
 	fingerprint: string;
 	issuer: { fullName: string; registrationCode: string };
 	emittedAt: Date;
+	// Imagens de 2 m de cada ano que as tem (para citar a fonte certa no rodapé)
+	sharpByYear: ReadonlyMap<number, SharpYearImage>;
 }
 
 // O mapa do estado (encarte) tem tamanho diferente em cada tipo de prancha; o resto é igual.
 // Por isso devolve uma função: dado o tamanho do encarte, entrega os dados comuns completos.
 export async function buildSheetCommons(options: SheetCommonOptions): Promise<(insetWidthMm: number, insetHeightMm: number) => SheetCommon> {
-	const { data, lockedFrame, fingerprint, issuer, emittedAt } = options;
+	const { data, lockedFrame, fingerprint, issuer, emittedAt, sharpByYear } = options;
 	const { first, series } = data;
 	const brand = await brandingService.loadBrandInfo();
 	const damage = first.damage
@@ -63,7 +81,7 @@ export async function buildSheetCommons(options: SheetCommonOptions): Promise<(i
 		damage,
 		referencePoint: first.referencePoint?.lonLat ?? null,
 		aoiVertices: listPerimeterVertices(first.aoiGeoJson, first.utmSrid),
-		imageryLine: buildImageryLine(data, listAnchors(series.planSummary)),
+		imageryLine: buildImageryLine(data, listAnchors(series.planSummary), sharpByYear),
 		// Identificação do responsável: normalmente em branco, ainda sem acesso ao cadastro da SEDAM
 		responsible: first.responsible,
 		brand,
