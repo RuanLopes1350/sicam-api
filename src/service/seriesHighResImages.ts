@@ -12,8 +12,8 @@ import { cropSharpImage, type SharpYearImage } from './seriesPackage/sharpImages
 
 // Lado maior de até 4096 px (~0,6 m/px numa moldura de 2,5 km)
 const MAX_SIDE_PX = 4096;
-// Só aceita uma imagem Wayback a até 400 dias da cena usada na análise
-const MAX_GAP_DAYS = 400;
+// Só aceita uma imagem Wayback a até 150 dias da cena usada na análise (mais que isso seria de outro ano)
+const MAX_GAP_DAYS = 150;
 const DAY_MS = 86_400_000;
 
 export interface PackageFile {
@@ -209,7 +209,7 @@ export async function buildHighResImages(
 		if (await addFromCbers(year, input, deps, result)) {
 			continue;
 		}
-		result.notes.push(`${year}: sem imagem CBERS de 2 m limpa sobre o lote; as pranchas desse ano usam a Sentinel-2 (10 m).`);
+		result.notes.push(`${year}: sem imagem CBERS de 2 m limpa sobre o lote; o ano não aparece no quadro nem nas pranchas (a Sentinel-2 de 10 m só entra no cálculo da mata).`);
 		if (!input.useWayback) {
 			continue;
 		}

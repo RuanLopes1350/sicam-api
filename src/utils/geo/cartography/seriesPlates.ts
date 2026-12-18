@@ -267,6 +267,8 @@ export function buildComparisonSheet(
 }
 
 export interface SummaryData {
+	// Avisos sobre as imagens de 2 m (por exemplo, ano que ficou fora do quadro por falta de imagem limpa)
+	imageNotes?: readonly string[];
 	status: string;
 	strategy: string;
 	referenceYear: number;
@@ -324,6 +326,7 @@ export function buildSummarySheet(common: SheetCommon, d: SummaryData): string {
 	const automaticBox = automaticAreasBoxHtml(buildAutomaticAreaRows(d.automaticAreas));
 	const anchor = d.anchor ? anchorNoteBox(d.anchor) : '';
 	const notes = d.planNotes.map((n) => `<li>${escapeHtmlStrict(n)}</li>`).join('');
+	const imageNotes = (d.imageNotes ?? []).map((n) => `<li>${escapeHtmlStrict(n)}</li>`).join('');
 	const inner = `<div class="body">
 		<div class="col-info" style="flex:0 0 118mm">
 			<div class="box"><h4>Localização no estado</h4>${common.insetSvg}</div>
@@ -343,6 +346,7 @@ export function buildSummarySheet(common: SheetCommon, d: SummaryData): string {
 			<div class="box"><h4>Épocas</h4><table class="grid"><tr><th>Ano</th><th>Papel</th><th>Cena</th><th>Sensor</th><th>Mata</th><th>Mata em área hoje s/ mata</th></tr>${epochRows}</table></div>
 			<div class="box"><h4>Comparações (ha)</h4><table class="grid"><tr><th>Período</th><th>Desmat.</th><th>Degrad.</th><th>Rebrota</th></tr>${cmpRows}</table></div>
 			${notes ? `<div class="box"><h4>Observações do plano</h4><ul style="margin:0;padding-left:4mm">${notes}</ul></div>` : ''}
+			${imageNotes ? `<div class="box"><h4>Imagens de 2 m</h4><ul style="margin:0;padding-left:4mm">${imageNotes}</ul></div>` : ''}
 		</div></div>`;
 	return chrome(common, `Série #${common.seriesNumber} · ${common.title}`, 'Relatório de análise multitemporal', inner);
 }

@@ -1,7 +1,6 @@
 // CBERS-4A WPM em bandas separadas (coleção L4 do INPE, 2020 a 2022): a pancromática de 2 m e as cores de 8 m
 // são lidas só no pedaço da moldura e fundidas aqui (ver cbersFusion.ts). Esses arquivos não têm blocos nem
-// versões reduzidas (uma linha por faixa), e o servidor do INPE recusa muitas requisições ao mesmo tempo,
-// por isso as leituras passam por um limitador.
+// versões reduzidas (uma linha por faixa); as leituras passam pelo limitador de cbersHttp.ts.
 import { fromCustomClient } from 'geotiff';
 import sharp from 'sharp';
 import type { SafeFetchOptions } from '../helpers/antiSsrfHttp.js';
@@ -16,39 +15,13 @@ import {
 	interpolate,
 	openBestLevel,
 } from './cbersClient.js';
+import { CBERS_RETRY_OPTIONS, LimitedGeoTiffClient } from './cbersHttp.js';
 import { estimateCloudPctFromDn, fuseDetailInjection } from './cbersFusion.js';
-import { AntiSsrfGeoTiffClient } from './sclAnalyzer.js';
 
-// Requisições simultâneas ao INPE em arquivos sem blocos. O servidor responde 429 (muitas requisições) em picos;
-// por isso o limite é baixo e cada requisição tenta mais vezes, com espera maior, do que o padrão.
-const MAX_PARALLEL_REQUESTS = 3;
-const RETRY_OPTIONS: SafeFetchOptions = { maxAttempts: 6, baseBackoffMs: 1000 };
 // Cena com mais nuvem que isso nem baixa a pancromática, que é a parte pesada
 const DEFAULT_MAX_CLOUD_PCT = 10;
 // Margem em pixels de 8 m ao redor da janela, para a interpolação das cores
 const COLOR_MARGIN_PX = 2;
-
-let activeRequests = 0;
-const waitingRequests: Array<() => void> = [];
-
-async function withRequestSlot<T>(task: () => Promise<T>): Promise<T> {
-	while (activeRequests >= MAX_PARALLEL_REQUESTS) {
-		await new Promise<void>((resolve) => waitingRequests.push(resolve));
-	}
-	activeRequests++;
-	try {
-		return await task();
-	} finally {
-		activeRequests--;
-		waitingRequests.shift()?.();
-	}
-}
-
-class LimitedGeoTiffClient extends AntiSsrfGeoTiffClient {
-	override async request(options: RequestInit = {}) {
-		return withRequestSlot(() => super.request(options));
-	}
-}
 
 interface BandWindow {
 	data: ArrayLike<number>;
@@ -59,7 +32,7 @@ interface BandWindow {
 }
 
 async function openBand(href: string, request: CbersFrameRequest, safeFetchOptions: SafeFetchOptions | undefined): Promise<Georeference> {
-	const client = new LimitedGeoTiffClient(href, cbersFetchOptions({ ...RETRY_OPTIONS, ...safeFetchOptions }));
+	const client = new LimitedGeoTiffClient(href, cbersFetchOptions({ ...CBERS_RETRY_OPTIONS, ...safeFetchOptions }));
 	const tiff = await fromCustomClient(client, { maxRanges: 0, allowFullFile: false });
 	const targetPixelM = (request.bboxUtm[2] - request.bboxUtm[0]) / request.widthPx;
 	return openBestLevel(tiff, targetPixelM);

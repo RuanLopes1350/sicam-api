@@ -32,6 +32,9 @@ export interface SceneImageSet {
 	cleanByYear: Map<number, Buffer>;
 	// Imagem nítida (CBERS de 2 m) de cada ano que a tem; preenchida por addHighResolutionImages
 	sharpByYear: Map<number, SharpYearImage>;
+	// Verdadeiro quando só imagem de 2 m pode ser mostrada: ano sem ela fica fora do quadro e das pranchas, em vez de
+	// aparecer com a Sentinel-2 de 10 m ampliada (borrada). Falso quando a alta resolução foi desligada de propósito.
+	requireSharp: boolean;
 }
 
 // Foco no lote (AOI + margem) ou, no modo "contexto", o raster inteiro
@@ -70,7 +73,7 @@ export async function renderSceneImages(
 		files.addPngWithWorldFile(`${base}_cena_limpa.png`, clean, worldFile);
 		files.addPngWithWorldFile(`${base}_mascara_aoi.png`, await renderAoiMaskScenePng(clean, aoiRings, frame), worldFile);
 	}
-	return { frame, gridBbox, aoiRings, damageRings, worldFile, cleanByYear, sharpByYear: new Map() };
+	return { frame, gridBbox, aoiRings, damageRings, worldFile, cleanByYear, sharpByYear: new Map(), requireSharp: false };
 }
 
 // Imagens de alta resolução (CBERS-4A ou Wayback), uma por ano, na mesma moldura
@@ -99,6 +102,7 @@ export async function addHighResolutionImages(
 	for (const [year, image] of highRes.images) {
 		images.sharpByYear.set(year, image);
 	}
+	images.requireSharp = useHighRes && env.ENABLE_CBERS_IMAGERY;
 	return highRes;
 }
 
