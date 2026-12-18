@@ -1,22 +1,21 @@
-import { fromCustomClient, type GeoTIFFImage, type TypedArray } from 'geotiff';
+import { fromCustomClient, type TypedArray } from 'geotiff';
 import sharp from 'sharp';
 import type { StacProvider } from '../../config/db/schema/enums.js';
 import type { SafeFetchOptions } from '../helpers/antiSsrfHttp.js';
 import type { AoiPolygonGeoJson } from '../validation/caseValidation.js';
 import {
 	dnToBoaReflectance,
-	type OpticalBandName,
 	type RadiometricCalibration,
 	resolveBandAsset,
 	resolveOpticalRadiometry,
 } from './core/radiometry.js';
 import {
 	ensureProjDefinitions,
-	INPE_BDC_ALBERS_CODE,
 	isEquivalentUtmZone,
 	projectCoords,
 } from './projRegistry.js';
 import { AntiSsrfGeoTiffClient } from './sclAnalyzer.js';
+import { resolveGeoTiffCrs } from './tileCrs.js';
 import type { StacItemRaw } from './stacClient.js';
 
 export const SCENE_PREVIEW_WIDTH = 480;
@@ -53,7 +52,8 @@ function computePreviewViewportUtm(
 	utmSrid: number,
 ): PreviewGridViewport {
 	ensureProjDefinitions();
-	const ring4674 = aoiGeoJson.coordinates[0] ?? [];
+	// Todo polígono GeoJSON válido tem o anel externo
+	const ring4674 = aoiGeoJson.coordinates[0]!;
 	const utmCrs = `EPSG:${utmSrid}`;
 
 	let eMin = Number.POSITIVE_INFINITY;
@@ -108,26 +108,6 @@ function computePreviewViewportUtm(
 	};
 }
 
-function resolveTileCrs(image: GeoTIFFImage, item: StacItemRaw, provider: StacProvider): string {
-	const geoKeys = image.getGeoKeys();
-	const projected = geoKeys?.ProjectedCSTypeGeoKey;
-	if (typeof projected === 'number' && projected > 1000 && projected !== 32767) {
-		return `EPSG:${projected}`;
-	}
-	const geographic = geoKeys?.GeographicTypeGeoKey;
-	if (typeof geographic === 'number' && geographic > 1000 && geographic !== 32767) {
-		return `EPSG:${geographic}`;
-	}
-	const itemEpsg = item.properties['proj:epsg'];
-	if (typeof itemEpsg === 'number' && Number.isInteger(itemEpsg) && itemEpsg > 1000) {
-		return `EPSG:${itemEpsg}`;
-	}
-	if (provider === 'inpe_bdc') {
-		return INPE_BDC_ALBERS_CODE;
-	}
-	return 'EPSG:4326';
-}
-
 async function readPreviewBandWindow(params: {
 	href: string;
 	utmCrs: string;
@@ -141,7 +121,7 @@ async function readPreviewBandWindow(params: {
 	const tiff = await fromCustomClient(client, { maxRanges: 0, allowFullFile: false });
 	const image = await tiff.getImage(0);
 
-	const tileCrs = resolveTileCrs(image, params.item, params.provider);
+	const tileCrs = resolveGeoTiffCrs(image, params.item.properties['proj:epsg'], params.provider === 'inpe_bdc');
 	const sameUtm = isEquivalentUtmZone(params.utmSrid, tileCrs);
 
 	const imgWidth = image.getWidth();
@@ -221,6 +201,19 @@ function sampleBandDn(win: SampledBandWindow, tx: number, ty: number): number {
 	return Number(win.data[localRow * win.winWidth + localCol]);
 }
 
+// Procura a faixa do histograma em que a soma acumulada de pixels chega ao alvo.
+// O alvo nunca passa do total de pixels, então o laço sempre termina.
+function findBinWhereSumReaches(hist: Uint32Array, target: number): number {
+	let bin = 0;
+	let sum = hist[0]!;
+	while (sum < target) {
+		bin++;
+		sum += hist[bin]!;
+	}
+	return bin;
+}
+
+// Estica o contraste: acha os valores que deixam 2% dos pixels abaixo e 2% acima
 function computePercentileStretch(band: Float32Array): [number, number] {
 	const bins = 2000;
 	const hist = new Uint32Array(bins + 1);
@@ -229,33 +222,14 @@ function computePercentileStretch(band: Float32Array): [number, number] {
 	for (let i = 0; i < band.length; i++) {
 		const v = band[i]!;
 		if (!Number.isFinite(v)) continue;
-		const clamped = v <= 0 ? 0 : v >= 1 ? 1 : v;
-		hist[Math.round(clamped * bins)]! += 1;
+		// A refletância já vem limitada entre 0 e 1 (dnToBoaReflectance)
+		hist[Math.round(v * bins)]! += 1;
 		count++;
 	}
 
-	if (count < 16) {
-		return [...FALLBACK_STRETCH_BOUNDS];
-	}
-
-	const targetP2 = Math.max(1, Math.floor(count * 0.02));
-	const targetP98 = Math.min(count, Math.ceil(count * 0.98));
-
-	let acc = 0;
-	let p2Bin = -1;
-	let p98Bin = bins;
-
-	for (let b = 0; b <= bins; b++) {
-		acc += hist[b]!;
-		if (p2Bin === -1 && acc >= targetP2) p2Bin = b;
-		if (acc >= targetP98) {
-			p98Bin = b;
-			break;
-		}
-	}
-
-	const p2 = (p2Bin === -1 ? 0 : p2Bin) / bins;
-	const p98 = p98Bin / bins;
+	// A prévia só chega aqui com pelo menos 10% da imagem válida, então sempre há pixels (count >= 1)
+	const p2 = findBinWhereSumReaches(hist, Math.max(1, Math.floor(count * 0.02))) / bins;
+	const p98 = findBinWhereSumReaches(hist, Math.ceil(count * 0.98)) / bins;
 	if (p98 - p2 < 0.015) {
 		return [...FALLBACK_STRETCH_BOUNDS];
 	}
@@ -287,10 +261,135 @@ function buildAoiOverlaySvg(viewport: PreviewGridViewport): Buffer {
 	return Buffer.from(svg, 'utf8');
 }
 
-/**
- * Renderiza uma miniatura PNG RGB (480x270, 16:9) centrada na AOI com composicao
- * multi-tile e calibracao radiometrica BOA, evitando bordas de faixa satelital cortadas.
- */
+// Renderiza uma miniatura PNG RGB (480x270, 16:9) centrada na AOI com composicao
+// multi-tile e calibracao radiometrica BOA, evitando bordas de faixa satelital cortadas.
+// Buffers de cor (reflectância 0 a 1) da janela de pré-visualização. NaN significa "ainda sem pixel".
+interface PreviewColorBuffers {
+	red: Float32Array;
+	green: Float32Array;
+	blue: Float32Array;
+	validCount: number;
+}
+
+// 4 cantos + 4 pontos médios das arestas da janela: base para saber qual trecho do tile precisa ser lido
+function viewportBoundaryPointsUtm(viewport: PreviewGridViewport): Array<[number, number]> {
+	const eMid = (viewport.e0 + viewport.e1) / 2;
+	const nMid = (viewport.n0 + viewport.n1) / 2;
+	return [
+		[viewport.e0, viewport.n0],
+		[viewport.e1, viewport.n0],
+		[viewport.e1, viewport.n1],
+		[viewport.e0, viewport.n1],
+		[eMid, viewport.n0],
+		[viewport.e1, nMid],
+		[eMid, viewport.n1],
+		[viewport.e0, nMid],
+	];
+}
+
+interface PreviewReadContext {
+	viewport: PreviewGridViewport;
+	utmSrid: number;
+	provider: StacProvider;
+	boundaryPointsUtm: ReadonlyArray<[number, number]>;
+	safeFetchOptions: SafeFetchOptions;
+}
+
+// Lê as janelas de RED, GREEN e BLUE de um item (em paralelo). Devolve null se alguma banda não cruza a janela.
+async function readItemColorWindows(item: StacItemRaw, ctx: PreviewReadContext) {
+	// Resolve os assets antes de ler: item sem alguma banda falha logo
+	const hrefs = {
+		red: resolveBandAsset(item, ctx.provider, 'RED').href,
+		green: resolveBandAsset(item, ctx.provider, 'GREEN').href,
+		blue: resolveBandAsset(item, ctx.provider, 'BLUE').href,
+	};
+	const readBand = (href: string) =>
+		readPreviewBandWindow({
+			href,
+			utmCrs: `EPSG:${ctx.utmSrid}`,
+			utmSrid: ctx.utmSrid,
+			boundaryPointsUtm: ctx.boundaryPointsUtm,
+			item,
+			provider: ctx.provider,
+			safeFetchOptions: ctx.safeFetchOptions,
+		});
+
+	const [red, green, blue] = await Promise.all([readBand(hrefs.red), readBand(hrefs.green), readBand(hrefs.blue)]);
+	if (!red || !green || !blue) {
+		return null;
+	}
+	return { red, green, blue };
+}
+
+// Preenche os pixels ainda vazios com as cores do item. Cada pixel só é aceito se as três bandas forem válidas.
+function paintItemIntoBuffers(
+	buffers: PreviewColorBuffers,
+	ctx: PreviewReadContext,
+	item: StacItemRaw,
+	windows: NonNullable<Awaited<ReturnType<typeof readItemColorWindows>>>,
+): void {
+	const { viewport, utmSrid, provider } = ctx;
+	const utmCrs = `EPSG:${utmSrid}`;
+	const tileCrs = windows.red.tileCrs;
+	const sameUtm = isEquivalentUtmZone(utmSrid, tileCrs);
+	const calibrations: Record<'RED' | 'GREEN' | 'BLUE', RadiometricCalibration> = {
+		RED: resolveOpticalRadiometry(item, provider, 'RED'),
+		GREEN: resolveOpticalRadiometry(item, provider, 'GREEN'),
+		BLUE: resolveOpticalRadiometry(item, provider, 'BLUE'),
+	};
+
+	for (let r = 0; r < viewport.height; r++) {
+		const nCenter = viewport.n1 - (r + 0.5) * viewport.cellSizeM;
+		const rowOffset = r * viewport.width;
+
+		for (let c = 0; c < viewport.width; c++) {
+			const idx = rowOffset + c;
+			if (!Number.isNaN(buffers.red[idx]!)) {
+				continue;
+			}
+
+			const eCenter = viewport.e0 + (c + 0.5) * viewport.cellSizeM;
+			const [tx, ty] = sameUtm ? [eCenter, nCenter] : projectCoords(utmCrs, tileCrs, eCenter, nCenter);
+
+			const boaRed = dnToBoaReflectance(sampleBandDn(windows.red.sampled, tx, ty), calibrations.RED);
+			const boaGreen = dnToBoaReflectance(sampleBandDn(windows.green.sampled, tx, ty), calibrations.GREEN);
+			const boaBlue = dnToBoaReflectance(sampleBandDn(windows.blue.sampled, tx, ty), calibrations.BLUE);
+
+			if (!Number.isNaN(boaRed) && !Number.isNaN(boaGreen) && !Number.isNaN(boaBlue)) {
+				buffers.red[idx] = boaRed;
+				buffers.green[idx] = boaGreen;
+				buffers.blue[idx] = boaBlue;
+				buffers.validCount++;
+			}
+		}
+	}
+}
+
+// Converte reflectância em bytes (esticando o contraste por percentis de cada banda) e monta o PNG com o contorno da AOI
+async function encodePreviewPng(buffers: PreviewColorBuffers, viewport: PreviewGridViewport): Promise<Buffer> {
+	const pixelCount = viewport.width * viewport.height;
+	const [rMin, rMax] = computePercentileStretch(buffers.red);
+	const [gMin, gMax] = computePercentileStretch(buffers.green);
+	const [bMin, bMax] = computePercentileStretch(buffers.blue);
+
+	const rgba = Buffer.alloc(pixelCount * 4);
+	for (let i = 0; i < pixelCount; i++) {
+		const offset = i * 4;
+		rgba[offset] = stretchChannelToByte(buffers.red[i]!, rMin, rMax);
+		rgba[offset + 1] = stretchChannelToByte(buffers.green[i]!, gMin, gMax);
+		rgba[offset + 2] = stretchChannelToByte(buffers.blue[i]!, bMin, bMax);
+		rgba[offset + 3] = 255;
+	}
+
+	return sharp(rgba, { raw: { width: viewport.width, height: viewport.height, channels: 4 } })
+		.resize(SCENE_PREVIEW_WIDTH, SCENE_PREVIEW_HEIGHT, { kernel: 'lanczos3' })
+		.composite([{ input: buildAoiOverlaySvg(viewport) }])
+		.png()
+		.toBuffer();
+}
+
+// Receita: 1. janela UTM centrada na AOI, 2. para cada item, ler RGB e preencher os pixels vazios,
+// 3. se cobriu o mínimo de pixels, esticar o contraste e gerar o PNG. Sem cobertura suficiente devolve null.
 export async function renderAoiCenteredScenePreview(params: {
 	aoiGeoJson: AoiPolygonGeoJson;
 	utmSrid: number;
@@ -304,149 +403,33 @@ export async function renderAoiCenteredScenePreview(params: {
 
 	const viewport = computePreviewViewportUtm(params.aoiGeoJson, params.utmSrid);
 	const pixelCount = viewport.width * viewport.height;
-	const redBuf = new Float32Array(pixelCount).fill(Number.NaN);
-	const greenBuf = new Float32Array(pixelCount).fill(Number.NaN);
-	const blueBuf = new Float32Array(pixelCount).fill(Number.NaN);
-
-	const utmCrs = `EPSG:${params.utmSrid}`;
-	const eMid = (viewport.e0 + viewport.e1) / 2;
-	const nMid = (viewport.n0 + viewport.n1) / 2;
-	const boundaryPointsUtm: ReadonlyArray<[number, number]> = [
-		[viewport.e0, viewport.n0],
-		[viewport.e1, viewport.n0],
-		[viewport.e1, viewport.n1],
-		[viewport.e0, viewport.n1],
-		[eMid, viewport.n0],
-		[viewport.e1, nMid],
-		[eMid, viewport.n1],
-		[viewport.e0, nMid],
-	];
-
-	const safeFetchOptions: SafeFetchOptions = {
-		timeoutMs: 12_000,
-		maxAttempts: 2,
-		...params.safeFetchOptions,
+	const buffers: PreviewColorBuffers = {
+		red: new Float32Array(pixelCount).fill(Number.NaN),
+		green: new Float32Array(pixelCount).fill(Number.NaN),
+		blue: new Float32Array(pixelCount).fill(Number.NaN),
+		validCount: 0,
+	};
+	const ctx: PreviewReadContext = {
+		viewport,
+		utmSrid: params.utmSrid,
+		provider: params.provider,
+		boundaryPointsUtm: viewportBoundaryPointsUtm(viewport),
+		safeFetchOptions: { timeoutMs: 12_000, maxAttempts: 2, ...params.safeFetchOptions },
 	};
 
-	let validCount = 0;
-	const opticalBands: readonly OpticalBandName[] = ['RED', 'GREEN', 'BLUE'];
-
 	for (const item of params.items) {
-		if (validCount >= pixelCount) {
+		if (buffers.validCount >= pixelCount) {
 			break;
 		}
-
-		const redAsset = resolveBandAsset(item, params.provider, 'RED');
-		const greenAsset = resolveBandAsset(item, params.provider, 'GREEN');
-		const blueAsset = resolveBandAsset(item, params.provider, 'BLUE');
-
-		const calibrations: Record<'RED' | 'GREEN' | 'BLUE', RadiometricCalibration> = {
-			RED: resolveOpticalRadiometry(item, params.provider, opticalBands[0]!),
-			GREEN: resolveOpticalRadiometry(item, params.provider, opticalBands[1]!),
-			BLUE: resolveOpticalRadiometry(item, params.provider, opticalBands[2]!),
-		};
-
-		const [redRead, greenRead, blueRead] = await Promise.all([
-			readPreviewBandWindow({
-				href: redAsset.href,
-				utmCrs,
-				utmSrid: params.utmSrid,
-				boundaryPointsUtm,
-				item,
-				provider: params.provider,
-				safeFetchOptions,
-			}),
-			readPreviewBandWindow({
-				href: greenAsset.href,
-				utmCrs,
-				utmSrid: params.utmSrid,
-				boundaryPointsUtm,
-				item,
-				provider: params.provider,
-				safeFetchOptions,
-			}),
-			readPreviewBandWindow({
-				href: blueAsset.href,
-				utmCrs,
-				utmSrid: params.utmSrid,
-				boundaryPointsUtm,
-				item,
-				provider: params.provider,
-				safeFetchOptions,
-			}),
-		]);
-
-		if (!redRead || !greenRead || !blueRead) {
-			continue;
-		}
-
-		const tileCrs = redRead.tileCrs;
-		const sameUtm = isEquivalentUtmZone(params.utmSrid, tileCrs);
-
-		for (let r = 0; r < viewport.height; r++) {
-			const nCenter = viewport.n1 - (r + 0.5) * viewport.cellSizeM;
-			const rowOffset = r * viewport.width;
-
-			for (let c = 0; c < viewport.width; c++) {
-				const idx = rowOffset + c;
-				if (!Number.isNaN(redBuf[idx]!)) {
-					continue;
-				}
-
-				const eCenter = viewport.e0 + (c + 0.5) * viewport.cellSizeM;
-				const [tx, ty] = sameUtm
-					? [eCenter, nCenter]
-					: projectCoords(utmCrs, tileCrs, eCenter, nCenter);
-
-				const boaRed = dnToBoaReflectance(sampleBandDn(redRead.sampled, tx, ty), calibrations.RED);
-				const boaGreen = dnToBoaReflectance(
-					sampleBandDn(greenRead.sampled, tx, ty),
-					calibrations.GREEN,
-				);
-				const boaBlue = dnToBoaReflectance(sampleBandDn(blueRead.sampled, tx, ty), calibrations.BLUE);
-
-				if (!Number.isNaN(boaRed) && !Number.isNaN(boaGreen) && !Number.isNaN(boaBlue)) {
-					redBuf[idx] = boaRed;
-					greenBuf[idx] = boaGreen;
-					blueBuf[idx] = boaBlue;
-					validCount++;
-				}
-			}
+		const windows = await readItemColorWindows(item, ctx);
+		if (windows) {
+			paintItemIntoBuffers(buffers, ctx, item, windows);
 		}
 	}
 
-	if (validCount < Math.ceil(pixelCount * MIN_VALID_PIXEL_COVERAGE)) {
+	if (buffers.validCount < Math.ceil(pixelCount * MIN_VALID_PIXEL_COVERAGE)) {
 		return null;
 	}
 
-	const [rMin, rMax] = computePercentileStretch(redBuf);
-	const [gMin, gMax] = computePercentileStretch(greenBuf);
-	const [bMin, bMax] = computePercentileStretch(blueBuf);
-
-	const rgba = Buffer.alloc(pixelCount * 4);
-	for (let i = 0; i < pixelCount; i++) {
-		const off = i * 4;
-		rgba[off] = stretchChannelToByte(redBuf[i]!, rMin, rMax);
-		rgba[off + 1] = stretchChannelToByte(greenBuf[i]!, gMin, gMax);
-		rgba[off + 2] = stretchChannelToByte(blueBuf[i]!, bMin, bMax);
-		rgba[off + 3] = 255;
-	}
-
-	const overlaySvg = buildAoiOverlaySvg(viewport);
-	const pngBuffer = await sharp(rgba, {
-		raw: {
-			width: viewport.width,
-			height: viewport.height,
-			channels: 4,
-		},
-	})
-		.resize(SCENE_PREVIEW_WIDTH, SCENE_PREVIEW_HEIGHT, { kernel: 'lanczos3' })
-		.composite([{ input: overlaySvg }])
-		.png()
-		.toBuffer();
-
-	return {
-		contentType: 'image/png',
-		buffer: pngBuffer,
-	};
+	return { contentType: 'image/png', buffer: await encodePreviewPng(buffers, viewport) };
 }

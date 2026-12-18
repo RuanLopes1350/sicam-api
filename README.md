@@ -8,6 +8,8 @@ Este repositório (`sicam-api`) contém o **backend oficial** do sistema: API RE
 
 > **Passo a passo técnico aprofundado:** para operar, integrar via HTTP (`curl`) e entender os detalhes internos de cada módulo, consulte o [**Guia Técnico Operacional Passo a Passo (`docs/GUIA_TECNICO_PASSO_A_PASSO.md`)**](./docs/GUIA_TECNICO_PASSO_A_PASSO.md).
 
+> **Instalação, atualização e backup:** para colocar o SICAM numa máquina do Batalhão (Windows com WSL e Docker Engine), veja o [roteiro de instalação (`docs/INSTALACAO_E_ATUALIZACAO.md`)](./docs/INSTALACAO_E_ATUALIZACAO.md). Para quem vai usar o sistema, há o [manual de uma página (`docs/MANUAL_DE_UMA_PAGINA.md`)](./docs/MANUAL_DE_UMA_PAGINA.md).
+
 ---
 
 ## Sumário
@@ -47,30 +49,40 @@ O SICAM foi projetado com requisitos estritos de **reprodutibilidade científica
 
 ```mermaid
 flowchart LR
-    Client["sicam-front / Cliente HTTP"] -->|"REST JSON + Bearer EdDSA + Cookie Refresh"| API["sicam-api (Fastify HTTP :3333)"]
-    Client -->|"SSE Streaming (/events)"| API
-    API -->|"Consultas Geodésicas / RBAC / Auditoria"| PG[("PostgreSQL 16 + PostGIS 3.4")]
-    API -->|"Enfileiramento + Rate Limit + Idempotency + Pub/Sub"| Redis[("Redis 7 (noeviction)")]
-    API -->|"Proxy Autenticado Raster / PDF / ZIP"| S3[("SeaweedFS S3 Privado :9000")]
-    Redis -->|"Filas geo-analysis, series-planning e cartography-export"| Worker["sicam-worker (geo-core + Playwright)"]
-    Worker -->|"STAC + COG Range Requests (Anti-SSRF)"| STAC["AWS Earth Search / INPE BDC"]
-    Worker -->|"Persistência Transacional + FROZEN"| PG
-    Worker -->|"Upload PNG / PDF 300 DPI / ZIP"| S3
-    Worker -->|"Eventos progress / ready_for_review / frozen"| Redis
+    Client["sicam-front / Cliente HTTP"] -- "REST JSON + Bearer EdDSA + Cookie Refresh" --> API["sicam-api (Fastify HTTP :3333)"]
+    Client -- "SSE Streaming (/events)" --> API
+    API -- "Consultas Geodésicas / RBAC / Auditoria" --> PG[("PostgreSQL 16 + PostGIS 3.4")]
+    API -- "Enfileiramento + Rate Limit + Idempotency + Pub/Sub" --> Redis[("Redis 7 (noeviction)")]
+    API -- "Proxy Autenticado Raster / PDF / ZIP" --> S3[("SeaweedFS S3 Privado :9000")]
+    Redis -- "Filas geo-analysis, series-planning e cartography-export" --> Worker["sicam-worker (geo-core + Playwright)"]
+    Worker -- "STAC + COG Range Requests (Anti-SSRF)" --> STAC["AWS Earth Search / INPE BDC"]
+    Worker -- "Persistência Transacional + FROZEN" --> PG
+    Worker -- "Upload PNG / PDF 300 DPI / ZIP" --> S3
+    Worker -- "Eventos progress / ready_for_review / frozen" --> Redis
 ```
 
 ### 2.2 Camadas da Aplicação
 
 O código em `src/` segue separação estrita de responsabilidades:
 
-| Camada | Diretório | Responsabilidade |
-| :--- | :--- | :--- |
-| **Routes** | `src/routes/` | Definição das rotas `/api/v1/*`, rate-limiting, `requireAuth` (RBAC) e schemas Zod para geração do OpenAPI 3.1. |
-| **Controller** | `src/controller/` | Extrai parâmetros, cabeçalhos (`Idempotency-Key`), cookies e `req.user`, delegando ao Service sem regra de negócio. |
-| **Service** | `src/service/` | Validação estrita com Zod, regras de negócio, proteção Anti-SSRF, cálculo de sazonalidade e controle transacional. |
-| **Repository** | `src/repository/` | Acesso ao PostgreSQL (`pg` + SQL geodésico/Drizzle), Redis (`ioredis` + Pub/Sub) e SeaweedFS S3 (`@aws-sdk/client-s3`). |
-| **Geo / Cartography** | `src/utils/geo/` | Motor científico `geo-core` (análise Sentinel-2) e pipeline cartográfico 300 DPI + empacotamento determinístico. |
-| **Workers** | `src/workers/` | Consumidores BullMQ das filas `geo-analysis` e `cartography-export` executados pelo entrypoint `src/worker.ts`. |
+- **Routes**
+  - Diretório: `src/routes/`
+  - Responsabilidade: Definição das rotas `/api/v1/*`, rate-limiting, `requireAuth` (RBAC) e schemas Zod para geração do OpenAPI 3.1.
+- **Controller**
+  - Diretório: `src/controller/`
+  - Responsabilidade: Extrai parâmetros, cabeçalhos (`Idempotency-Key`), cookies e `req.user`, delegando ao Service sem regra de negócio.
+- **Service**
+  - Diretório: `src/service/`
+  - Responsabilidade: Validação estrita com Zod, regras de negócio, proteção Anti-SSRF, cálculo de sazonalidade e controle transacional.
+- **Repository**
+  - Diretório: `src/repository/`
+  - Responsabilidade: Acesso ao PostgreSQL (`pg` + SQL geodésico/Drizzle), Redis (`ioredis` + Pub/Sub) e SeaweedFS S3 (`@aws-sdk/client-s3`).
+- **Geo / Cartography**
+  - Diretório: `src/utils/geo/`
+  - Responsabilidade: Motor científico `geo-core` (análise Sentinel-2) e pipeline cartográfico 300 DPI + empacotamento determinístico.
+- **Workers**
+  - Diretório: `src/workers/`
+  - Responsabilidade: Consumidores BullMQ das filas `geo-analysis` e `cartography-export` executados pelo entrypoint `src/worker.ts`.
 
 ### 2.3 Motor Científico `geo-core`
 
@@ -107,7 +119,7 @@ Implementado em `src/utils/geo/cartography/` e acionado na fila `cartography-exp
 - **Autenticação Assimétrica EdDSA (Ed25519):** Access Tokens JWT de curta duração (`ACCESS_TOKEN_TTL_SECONDS=900`, 15 min) assinados com Ed25519; senhas armazenadas com **Argon2id** (`@node-rs/argon2`).
 - **Refresh Token Rotativo `HttpOnly`:** Armazenado em cookie `HttpOnly` com rastreamento de família e revogação imediata de toda a família em caso de detecção de reuso (*replay*).
 - **RBAC Estrito:** Três perfis (`admin`, `analyst`, `auditor`) aplicados por rota em `requireAuth([...])`.
-- **Segregação de Privilégios no PostgreSQL (*Least Privilege*):** O usuário `app_migrator` executa DDL/migrations (`0001`..`0013`), enquanto `app_runtime` possui apenas acesso DML às tabelas de aplicação (`0012_least_privilege_grants.sql`).
+- **Segregação de Privilégios no PostgreSQL (*Least Privilege*):** O usuário `app_migrator` executa DDL/migrations (`0001`..`0029`), enquanto `app_runtime` possui apenas acesso DML às tabelas de aplicação (`0012_least_privilege_grants.sql`).
 - **Bucket S3 Privado & Proxy Autenticado:** SeaweedFS opera sem identidade anônima (`infra/seaweedfs/s3.json`); o download de rasters, miniaturas e pacotes passa sempre pela API autenticada e auditada.
 - **Barreira Anti-SSRF (`src/utils/helpers/antiSsrfHttp.ts`):** Todas as requisições STAC/COG externas exigem `https://` na porta `443`, domínio explícito em `STAC_WHITELISTED_HOSTS`, resolução DNS verificada contra IPs privados/loopback/link-local (`169.254.x.x`) e verificação em todos os redirecionamentos, além de *Circuit Breaker* por provedor.
 - **Sem Segredos na URL:** O streaming SSE (`/api/v1/runs/:runId/events`) exige cabeçalho `Authorization: Bearer` e rejeita parâmetros extras em query string.
@@ -127,23 +139,51 @@ cp .env.example .env
 
 Principais variáveis definidas em `src/config/env.ts` e `.env.example`:
 
-| Variável | Padrão (`.env.example` / Dev) | Descrição |
-| :--- | :--- | :--- |
-| `NODE_ENV` | `development` | `development`, `test` ou `production`. Em `production`, força `COOKIE_SECURE=true`, desabilita `/docs/openapi.json` e exige chaves JWT Ed25519. |
-| `HOST` / `PORT` | `0.0.0.0` / `3333` | Endereço e porta do servidor HTTP Fastify. |
-| `FRONTEND_ORIGIN` | `http://localhost:5173` | Origem permitida em CORS com `credentials: true`. |
-| `ENABLE_OPENAPI_ROUTE` | `true` | Expõe `GET /docs/openapi.json` fora de produção. |
-| `DATABASE_MIGRATOR_URL` | `postgresql://app_migrator:migrator_dev_secret@localhost:5432/sicam` | Conexão privilegiada usada apenas por `pnpm db:migrate`. |
-| `DATABASE_URL` | `postgresql://app_runtime:runtime_dev_secret@localhost:5432/sicam` | Conexão *least-privilege* usada pela API e Workers. |
-| `REDIS_URL` | `redis://localhost:6379` | Redis 7 com `noeviction` para BullMQ, Pub/Sub SSE, Rate Limit e `Idempotency-Key`. |
-| `S3_ENDPOINT` / `S3_BUCKET` | `http://localhost:9000` / `sicam-artifacts` | SeaweedFS S3 privado (`S3_FORCE_PATH_STYLE=true`). |
-| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | `sicam_s3_admin` / `sicam_s3_dev_secret_key` | Credenciais S3 definidas em `infra/seaweedfs/s3.json`. |
-| `JWT_ED25519_PRIVATE_KEY_B64` / `PUBLIC_KEY_B64` | *(vazio em dev)* | Par PEM PKCS#8/SPKI Ed25519 codificado em Base64 (obrigatório em `production`; gerado em memória em `development`). |
-| `MIN_AOI_AREA_HA` / `MAX_AOI_AREA_HA` | `0.5` / `40000` | Limites operacionais de área da AOI em hectares (teto prático da grade de 10 m com `GEO_MAX_PIXELS_GUARD`; a grade é validada também na criação do caso). |
-| `MAX_AOI_VERTICES` | `500` | Máximo de vértices do anel da AOI. |
-| `MAX_ACTIVE_RUNS_PER_USER` | `2` | Limite de execuções simultâneas por analista. |
-| `ENFORCE_IMPORTED_UF_COVERAGE` | `true` | Exige que a AOI intercepte UF carregada do IBGE. É o que garante o encarte "Localização Regional" (estado + municípios) na Carta-Imagem. |
-| `GEO_MAX_PIXELS_GUARD` | `8000000` | Teto de pixels da grade canônica UTM de 10 m por análise. |
+- **`NODE_ENV`**
+  - Padrão (`.env.example` / Dev): `development`
+  - Descrição: `development`, `test` ou `production`. Em `production`, força `COOKIE_SECURE=true`, desabilita `/docs/openapi.json` e exige chaves JWT Ed25519.
+- **`HOST` / `PORT`**
+  - Padrão (`.env.example` / Dev): `0.0.0.0` / `3333`
+  - Descrição: Endereço e porta do servidor HTTP Fastify.
+- **`FRONTEND_ORIGIN`**
+  - Padrão (`.env.example` / Dev): `http://localhost:5173`
+  - Descrição: Origem permitida em CORS com `credentials: true`.
+- **`ENABLE_OPENAPI_ROUTE`**
+  - Padrão (`.env.example` / Dev): `true`
+  - Descrição: Expõe `GET /docs/openapi.json` fora de produção.
+- **`DATABASE_MIGRATOR_URL`**
+  - Padrão (`.env.example` / Dev): `postgresql://app_migrator:migrator_dev_secret@localhost:5432/sicam`
+  - Descrição: Conexão privilegiada usada apenas por `pnpm db:migrate`.
+- **`DATABASE_URL`**
+  - Padrão (`.env.example` / Dev): `postgresql://app_runtime:runtime_dev_secret@localhost:5432/sicam`
+  - Descrição: Conexão *least-privilege* usada pela API e Workers.
+- **`REDIS_URL`**
+  - Padrão (`.env.example` / Dev): `redis://localhost:6379`
+  - Descrição: Redis 7 com `noeviction` para BullMQ, Pub/Sub SSE, Rate Limit e `Idempotency-Key`.
+- **`S3_ENDPOINT` / `S3_BUCKET`**
+  - Padrão (`.env.example` / Dev): `http://localhost:9000` / `sicam-artifacts`
+  - Descrição: SeaweedFS S3 privado (`S3_FORCE_PATH_STYLE=true`).
+- **`S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY`**
+  - Padrão (`.env.example` / Dev): `sicam_s3_admin` / `sicam_s3_dev_secret_key`
+  - Descrição: Credenciais S3 definidas em `infra/seaweedfs/s3.json`.
+- **`JWT_ED25519_PRIVATE_KEY_B64` / `PUBLIC_KEY_B64`**
+  - Padrão (`.env.example` / Dev): *(vazio em dev)*
+  - Descrição: Par PEM PKCS#8/SPKI Ed25519 codificado em Base64 (obrigatório em `production`; gerado em memória em `development`).
+- **`MIN_AOI_AREA_HA` / `MAX_AOI_AREA_HA`**
+  - Padrão (`.env.example` / Dev): `0.5` / `40000`
+  - Descrição: Limites operacionais de área da AOI em hectares (teto prático da grade de 10 m com `GEO_MAX_PIXELS_GUARD`; a grade é validada também na criação do caso).
+- **`MAX_AOI_VERTICES`**
+  - Padrão (`.env.example` / Dev): `500`
+  - Descrição: Máximo de vértices do anel da AOI.
+- **`MAX_ACTIVE_RUNS_PER_USER`**
+  - Padrão (`.env.example` / Dev): `2`
+  - Descrição: Limite de execuções simultâneas por analista.
+- **`ENFORCE_IMPORTED_UF_COVERAGE`**
+  - Padrão (`.env.example` / Dev): `true`
+  - Descrição: Exige que a AOI intercepte UF carregada do IBGE. É o que garante o encarte "Localização Regional" (estado + municípios) na Carta-Imagem.
+- **`GEO_MAX_PIXELS_GUARD`**
+  - Padrão (`.env.example` / Dev): `8000000`
+  - Descrição: Teto de pixels da grade canônica UTM de 10 m por análise.
 
 ---
 
@@ -164,7 +204,7 @@ pnpm playwright:install
 # 2. Subir PostgreSQL+PostGIS, Redis e SeaweedFS S3
 docker compose up -d
 
-# 3. Configurar .env e aplicar as 13 migrations SQL
+# 3. Configurar .env e aplicar as migrations SQL (0001 até 0029)
 cp .env.example .env
 pnpm db:migrate
 
@@ -212,38 +252,56 @@ docker compose --profile edge up -d traefik
 
 ## 6. Scripts Disponíveis (`package.json`)
 
-| Comando | Ação |
-| :--- | :--- |
-| `pnpm dev` | Inicia o servidor Fastify em modo watch (`tsx watch src/server.ts`). |
-| `pnpm worker:dev` | Inicia os workers BullMQ (`geo-analysis` + `cartography-export`) em modo watch. |
-| `pnpm build` | Compila TypeScript para `./dist` usando `tsconfig.build.json`. |
-| `pnpm start` | Executa a API compilada (`node dist/server.js`). |
-| `pnpm worker` | Executa os workers compilados (`node dist/worker.js`). |
-| `pnpm typecheck` | Verificação estrita de tipos (`tsc --noEmit`). |
-| `pnpm test` | Executa toda a suíte Vitest (`vitest run`). |
-| `pnpm test:coverage` | Executa a suíte com relatório de cobertura V8 (`vitest run --coverage`). |
-| `pnpm db:migrate` | Aplica sequencialmente as migrations `0001`..`0013` usando `DATABASE_MIGRATOR_URL`. |
-| `pnpm db:seed` | Cria os operadores iniciais (`admin`, `analyst`, `auditor`) de forma idempotente. |
-| `pnpm ibge:import -- --uf=RO` | Importa malha oficial estadual e municipal da API de Malhas do IBGE v3 para o PostGIS. Aceita lista (`--uf=RO,MT`) ou `--uf=ALL` (27 UFs). |
-| `pnpm playwright:install` | Baixa o Chromium usado pelo motor cartográfico (necessário para rodar o worker localmente). |
-| `pnpm openapi:export` | Exporta `openapi/openapi.v1.json` em modo `dryRun` (sem conectar em DB/Redis). |
+- `pnpm dev`: Inicia o servidor Fastify em modo watch (`tsx watch src/server.ts`).
+- `pnpm worker:dev`: Inicia os workers BullMQ (`geo-analysis` + `cartography-export`) em modo watch.
+- `pnpm build`: Compila TypeScript para `./dist` usando `tsconfig.build.json`.
+- `pnpm start`: Executa a API compilada (`node dist/server.js`).
+- `pnpm worker`: Executa os workers compilados (`node dist/worker.js`).
+- `pnpm typecheck`: Verificação estrita de tipos (`tsc --noEmit`).
+- `pnpm test`: Executa toda a suíte Vitest (`vitest run`).
+- `pnpm test:coverage`: Executa a suíte com relatório de cobertura V8 (`vitest run --coverage`).
+- `pnpm db:migrate`: Aplica sequencialmente as migrations `0001`..`0029` usando `DATABASE_MIGRATOR_URL`.
+- `pnpm db:seed`: Cria os operadores iniciais (`admin`, `analyst`, `auditor`) de forma idempotente.
+- `pnpm ibge:import -- --uf=RO`: Importa malha oficial estadual e municipal da API de Malhas do IBGE v3 para o PostGIS. Aceita lista (`--uf=RO,MT`) ou `--uf=ALL` (27 UFs).
+- `pnpm legal:sync`: Baixa e grava no PostGIS as bases legais públicas (terras indígenas, unidades de conservação e outras) usadas no cruzamento legal da Fase 3b. Rode depois de `db:migrate`; os testes automatizados limpam essas tabelas.
+- `pnpm accuracy:report -- --dir=PASTA`: Compara a detecção com um conjunto de referência desenhado à mão (arquivos GeoJSON na pasta) e imprime precisão, revocação e F1 (Fase 4). O passo a passo para montar o conjunto de referência está em `docs/CONJUNTO_DE_REFERENCIA.md`.
+- `pnpm playwright:install`: Baixa o Chromium usado pelo motor cartográfico (necessário para rodar o worker localmente).
+- `pnpm openapi:export`: Exporta `openapi/openapi.v1.json` em modo `dryRun` (sem conectar em DB/Redis).
 
 ---
 
 ## 7. Catálogo Resumido da API (`/api/v1`)
 
-| Domínio | Endpoints | Perfis Autorizados |
-| :--- | :--- | :--- |
-| **System** | `GET /health/live`, `GET /health/ready`, `GET /system/capabilities` | Público (health) / Autenticado (`capabilities`) |
-| **Auth** | `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me` | Público (`login`/`refresh`) / Autenticado (`logout`/`me`) |
-| **Users** | `GET /users`, `POST /users`, `PATCH /users/:userId` | `admin` |
-| **Territories** | `GET /territories/states`, `GET /territories/municipalities` | `admin`, `analyst`, `auditor` |
-| **Cases** | `POST /cases`, `GET /cases`, `GET /cases/:caseId`, `PATCH /cases/:caseId` | `analyst` (escrita) / Todos autenticados (leitura) |
-| **Scenes** | `POST /cases/:caseId/scenes/search`, `GET /cases/:caseId/scenes/preview` | `analyst` (`search`) / Todos autenticados (`preview`) |
-| **Runs** | `POST /cases/:caseId/runs`, `GET /runs/:runId`, `GET /runs/:runId/events` (SSE), `GET /runs/:runId/features`, `PATCH /runs/:runId/features/:featureId/review`, `GET /runs/:runId/rasters/:assetType` | `analyst` (criar/revisar) / Todos autenticados (consulta/SSE/raster) |
-| **Series** | `POST /cases/:caseId/series` (202, Idempotency-Key), `GET /cases/:caseId/series`, `GET /series/:seriesId` | `analyst` (criar) / Todos autenticados (consulta) |
-| **Exports & Integrity** | `POST /runs/:runId/export`, `GET /runs/:runId/export`, `GET /exports/:exportId/download`, `POST /integrity/verify` | `analyst` (solicitar export) / Todos autenticados (metadados/download/verificação) |
-| **Audit** | `GET /audit-logs` (paginação keyset por `cursorSeqId`) | `admin`, `auditor` |
+- **System**
+  - Endpoints: `GET /health/live`, `GET /health/ready`, `GET /system/capabilities`
+  - Perfis Autorizados: Público (health) / Autenticado (`capabilities`)
+- **Auth**
+  - Endpoints: `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me`
+  - Perfis Autorizados: Público (`login`/`refresh`) / Autenticado (`logout`/`me`)
+- **Users**
+  - Endpoints: `GET /users`, `POST /users`, `PATCH /users/:userId`
+  - Perfis Autorizados: `admin`
+- **Territories**
+  - Endpoints: `GET /territories/states`, `GET /territories/municipalities`
+  - Perfis Autorizados: `admin`, `analyst`, `auditor`
+- **Cases**
+  - Endpoints: `POST /cases`, `GET /cases`, `GET /cases/:caseId`, `PATCH /cases/:caseId`
+  - Perfis Autorizados: `analyst` (escrita) / Todos autenticados (leitura)
+- **Scenes**
+  - Endpoints: `POST /cases/:caseId/scenes/search`, `GET /cases/:caseId/scenes/preview`
+  - Perfis Autorizados: `analyst` (`search`) / Todos autenticados (`preview`)
+- **Runs**
+  - Endpoints: `POST /cases/:caseId/runs`, `GET /runs/:runId`, `GET /runs/:runId/events` (SSE), `GET /runs/:runId/features`, `PATCH /runs/:runId/features/:featureId/review`, `GET /runs/:runId/rasters/:assetType`
+  - Perfis Autorizados: `analyst` (criar/revisar) / Todos autenticados (consulta/SSE/raster)
+- **Series**
+  - Endpoints: `POST /cases/:caseId/series` (202, Idempotency-Key), `GET /cases/:caseId/series`, `GET /series/:seriesId`
+  - Perfis Autorizados: `analyst` (criar) / Todos autenticados (consulta)
+- **Exports & Integrity**
+  - Endpoints: `POST /runs/:runId/export`, `GET /runs/:runId/export`, `GET /exports/:exportId/download`, `POST /integrity/verify`
+  - Perfis Autorizados: `analyst` (solicitar export) / Todos autenticados (metadados/download/verificação)
+- **Audit**
+  - Endpoints: `GET /audit-logs` (paginação keyset por `cursorSeqId`)
+  - Perfis Autorizados: `admin`, `auditor`
 
 ---
 

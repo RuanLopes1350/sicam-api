@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { withTransaction } from '../config/dbConfig.js';
 import auditRepository from '../repository/auditRepository.js';
+import caseRepository from '../repository/caseRepository.js';
 import exportRepository from '../repository/exportRepository.js';
 import runEventsRepository, {
 	type CartographyExportJobPayload,
@@ -19,6 +20,7 @@ import {
 	RequestExportBodySchema,
 	VerifyIntegrityJsonBodySchema,
 } from '../utils/validation/exportValidation.js';
+import { assertReadyForEmission } from '../utils/validation/emissionRules.js';
 import { RunIdParamsSchema } from '../utils/validation/runValidation.js';
 
 export interface MultipartFileStreamInput {
@@ -81,6 +83,8 @@ export class ExportService {
 					`Exportação disponível apenas no estado ready_for_review (estado atual: '${locked.status}').`,
 				);
 			}
+
+			assertReadyForEmission(await caseRepository.findEmissionFields(locked.caseId, tx));
 
 			await exportRepository.markRunExporting(runId, tx);
 

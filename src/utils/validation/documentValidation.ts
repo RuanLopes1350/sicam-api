@@ -26,7 +26,7 @@ function hasValidCheckDigits(value: string, w1: readonly number[], w2: readonly 
 	);
 }
 
-/** Devolve o CPF ou CNPJ formatado, ou null quando o documento é inválido. */
+// Devolve o CPF ou CNPJ formatado, ou null quando o documento é inválido.
 export function normalizeCpfCnpj(input: string): string | null {
 	const raw = input.replace(/[.\-/\s]/g, '').toUpperCase();
 	// Sequências repetidas (000..., 111...) passam no cálculo, mas não são documentos válidos
@@ -43,7 +43,7 @@ export function normalizeCpfCnpj(input: string): string | null {
 	return null;
 }
 
-/** Oculta o começo e o fim do CPF. CNPJ identifica pessoa jurídica e é mantido. */
+// Oculta o começo e o fim do CPF. CNPJ identifica pessoa jurídica e é mantido.
 export function maskDocument(document: string): string {
 	const cpf = /^\d{3}\.(\d{3}\.\d{3})-\d{2}$/.exec(document);
 	return cpf ? `***.${cpf[1]}-**` : document;

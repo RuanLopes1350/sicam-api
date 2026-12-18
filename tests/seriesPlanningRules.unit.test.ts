@@ -119,6 +119,16 @@ describe('decideBackToForest - regra por pixel', () => {
 	});
 });
 
+describe('decideBackToForest - só a referência existe', () => {
+	it('sem anos anteriores, esgotada a busca, fica só a referência e registra o motivo', () => {
+		const d = decideBackToForest([obs(2025, 0)], 1000, rule, true);
+
+		expect(d.done && d.years).toEqual([2025]);
+		expect(d.done && d.summary).toMatchObject({ outcome: 'forest_not_found', startYear: 2025 });
+		expect(d.done && d.summary.notes.join(' ')).toContain('Não há anos anteriores com cena utilizável');
+	});
+});
+
 describe('computeForestCover / máscara por pixel', () => {
 	it('mede % de mata nos pixels válidos e devolve a máscara (0 inválido, 1 sem mata, 2 mata)', () => {
 		const red = Float32Array.from([0.05, 0.3, 0.05, 0.05, 0.05]);

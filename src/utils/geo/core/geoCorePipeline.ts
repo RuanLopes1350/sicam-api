@@ -124,57 +124,51 @@ function buildClassBinaryMask(classMap: Uint8Array, classCode: PixelClassCode): 
 }
 
 // Spec Parte I - Seções 5 e 6: Morfologia 3x3, CCL 8-vizinhos + MMU, Vetorização e 5 PNGs PNG lossless
-export async function executePostClassificationPipeline(params: {
-	grid: CanonicalGrid;
-	aoiMask: Uint8Array;
-	t0: Pick<CanonicalSceneBands, 'blue' | 'green' | 'red' | 'nir' | 'scl'>;
-	t1: Pick<CanonicalSceneBands, 'blue' | 'green' | 'red' | 'nir' | 'scl'>;
-	rawClassification: NdviClassificationResult;
-	algorithmParams: AlgorithmParams;
-	simplifyToleranceM?: number;
-	onStage?: (stage: 'vectorizing', detail: string) => Promise<void> | void;
-}): Promise<PostClassificationResult> {
-	const {
-		grid,
-		aoiMask,
-		t0,
-		t1,
-		rawClassification,
-		algorithmParams,
-		simplifyToleranceM = 5.0,
-		onStage,
-	} = params;
+type SceneBandsInput = Pick<CanonicalSceneBands, 'blue' | 'green' | 'red' | 'nir' | 'scl'>;
 
-	const allowedDomainMask = buildAllowedDomainMask(aoiMask, rawClassification.classMap);
+// Hectares aproximados: cada pixel da grade canônica tem 10 m x 10 m = 0,01 ha
+function pixelsToApproxHa(pixels: number): number {
+	return Number((pixels * 0.01).toFixed(4));
+}
 
-	const processClass = (
-		classCode: PixelClassCode,
-		featureClass: FeatureClass,
-	): ConnectedComponentsResult => {
-		const rawBin = buildClassBinaryMask(rawClassification.classMap, classCode);
-		const opened = applyMorphologicalOpeningCross3x3({
-			binaryMask: rawBin,
-			width: grid.width,
-			height: grid.height,
-			allowedDomainMask,
-			kernelSize: algorithmParams.morphologicalKernel,
-		});
-		return extractApprovedComponents8Conn({
-			binaryMask: opened,
-			width: grid.width,
-			height: grid.height,
-			featureClass,
-			minMappingUnitHa: algorithmParams.minMappingUnitHa,
-			ndviT0: rawClassification.ndviT0,
-			ndviT1: rawClassification.ndviT1,
-			deltaNdvi: rawClassification.deltaNdvi,
-		});
-	};
+// Limpa uma classe de mudança (abertura morfológica e remoção das áreas menores que a unidade mínima de mapeamento)
+function extractApprovedComponentsOfClass(
+	grid: CanonicalGrid,
+	allowedDomainMask: Uint8Array,
+	rawClassification: NdviClassificationResult,
+	algorithmParams: AlgorithmParams,
+	classCode: PixelClassCode,
+	featureClass: FeatureClass,
+): ConnectedComponentsResult {
+	const rawBinaryMask = buildClassBinaryMask(rawClassification.classMap, classCode);
+	const openedMask = applyMorphologicalOpeningCross3x3({
+		binaryMask: rawBinaryMask,
+		width: grid.width,
+		height: grid.height,
+		allowedDomainMask,
+		kernelSize: algorithmParams.morphologicalKernel,
+	});
+	return extractApprovedComponents8Conn({
+		binaryMask: openedMask,
+		width: grid.width,
+		height: grid.height,
+		featureClass,
+		minMappingUnitHa: algorithmParams.minMappingUnitHa,
+		ndviT0: rawClassification.ndviT0,
+		ndviT1: rawClassification.ndviT1,
+		deltaNdvi: rawClassification.deltaNdvi,
+	});
+}
 
-	const deforestationCcl = processClass(PIXEL_CLASS.DEFORESTATION, 'deforestation');
-	const degradationCcl = processClass(PIXEL_CLASS.DEGRADATION, 'degradation');
-	const regrowthCcl = processClass(PIXEL_CLASS.REGROWTH, 'regrowth');
-
+// Monta o mapa final de classes (só com as áreas aprovadas) e conta os pixels de cada categoria dentro da AOI
+function buildFilteredClassMapAndMetrics(
+	grid: CanonicalGrid,
+	aoiMask: Uint8Array,
+	t0: SceneBandsInput,
+	t1: SceneBandsInput,
+	rawClassification: NdviClassificationResult,
+	approved: { deforestation: ConnectedComponentsResult; degradation: ConnectedComponentsResult; regrowth: ConnectedComponentsResult },
+): { filteredClassMap: Uint8Array; filteredMetrics: FilteredClassDistribution } {
 	const filteredClassMap = new Uint8Array(grid.pixelCount);
 	let aoiTotalPixels = 0;
 	let validAnalyzedPixels = 0;
@@ -203,13 +197,13 @@ export async function executePostClassificationPipeline(params: {
 		}
 
 		validAnalyzedPixels++;
-		if (deforestationCcl.approvedMask[i] === 1) {
+		if (approved.deforestation.approvedMask[i] === 1) {
 			filteredClassMap[i] = PIXEL_CLASS.DEFORESTATION;
 			deforestationPixels++;
-		} else if (degradationCcl.approvedMask[i] === 1) {
+		} else if (approved.degradation.approvedMask[i] === 1) {
 			filteredClassMap[i] = PIXEL_CLASS.DEGRADATION;
 			degradationPixels++;
-		} else if (regrowthCcl.approvedMask[i] === 1) {
+		} else if (approved.regrowth.approvedMask[i] === 1) {
 			filteredClassMap[i] = PIXEL_CLASS.REGROWTH;
 			regrowthPixels++;
 		} else {
@@ -232,31 +226,63 @@ export async function executePostClassificationPipeline(params: {
 		stablePixels,
 		cloudObstructionPct,
 		visibilityCompromisedWarning: cloudObstructionPct > 50,
-		approxValidAnalyzedHa: Number((validAnalyzedPixels * 0.01).toFixed(4)),
-		approxCloudMaskedHa: Number((cloudMaskedPixels * 0.01).toFixed(4)),
-		approxNoDataHa: Number((noDataPixels * 0.01).toFixed(4)),
-		approxDeforestationHa: Number((deforestationPixels * 0.01).toFixed(4)),
-		approxDegradationHa: Number((degradationPixels * 0.01).toFixed(4)),
-		approxRegrowthHa: Number((regrowthPixels * 0.01).toFixed(4)),
-		approxStableHa: Number((stablePixels * 0.01).toFixed(4)),
+		approxValidAnalyzedHa: pixelsToApproxHa(validAnalyzedPixels),
+		approxCloudMaskedHa: pixelsToApproxHa(cloudMaskedPixels),
+		approxNoDataHa: pixelsToApproxHa(noDataPixels),
+		approxDeforestationHa: pixelsToApproxHa(deforestationPixels),
+		approxDegradationHa: pixelsToApproxHa(degradationPixels),
+		approxRegrowthHa: pixelsToApproxHa(regrowthPixels),
+		approxStableHa: pixelsToApproxHa(stablePixels),
 	};
+	return { filteredClassMap, filteredMetrics };
+}
 
-	if (onStage) {
-		await onStage('vectorizing', 'Vetorizando polígonos e renderizando evidências raster PNG.');
-	}
+// Receita: 1. limpar cada classe de mudança, 2. montar o mapa final e as métricas, 3. vetorizar, 4. gerar as imagens de evidência
+export async function executePostClassificationPipeline(params: {
+	grid: CanonicalGrid;
+	aoiMask: Uint8Array;
+	t0: SceneBandsInput;
+	t1: SceneBandsInput;
+	rawClassification: NdviClassificationResult;
+	algorithmParams: AlgorithmParams;
+	simplifyToleranceM?: number;
+	onStage?: (stage: 'vectorizing', detail: string) => Promise<void> | void;
+}): Promise<PostClassificationResult> {
+	const { grid, aoiMask, t0, t1, rawClassification, algorithmParams, simplifyToleranceM = 5.0, onStage } =
+		params;
+
+	const allowedDomainMask = buildAllowedDomainMask(aoiMask, rawClassification.classMap);
+	const cleanClass = (classCode: PixelClassCode, featureClass: FeatureClass) =>
+		extractApprovedComponentsOfClass(
+			grid,
+			allowedDomainMask,
+			rawClassification,
+			algorithmParams,
+			classCode,
+			featureClass,
+		);
+
+	const deforestationCcl = cleanClass(PIXEL_CLASS.DEFORESTATION, 'deforestation');
+	const degradationCcl = cleanClass(PIXEL_CLASS.DEGRADATION, 'degradation');
+	const regrowthCcl = cleanClass(PIXEL_CLASS.REGROWTH, 'regrowth');
+
+	const { filteredClassMap, filteredMetrics } = buildFilteredClassMapAndMetrics(
+		grid,
+		aoiMask,
+		t0,
+		t1,
+		rawClassification,
+		{ deforestation: deforestationCcl, degradation: degradationCcl, regrowth: regrowthCcl },
+	);
+
+	await onStage?.('vectorizing', 'Vetorizando polígonos e renderizando evidências raster PNG.');
 
 	const features = vectorizeAllComponents(
 		[...deforestationCcl.components, ...degradationCcl.components, ...regrowthCcl.components],
 		grid,
 		simplifyToleranceM,
 	);
-
-	const rasterEvidences = await renderCanonicalEvidenceRasters({
-		grid,
-		t0,
-		t1,
-		filteredClassMap,
-	});
+	const rasterEvidences = await renderCanonicalEvidenceRasters({ grid, t0, t1, filteredClassMap });
 
 	return {
 		filteredClassMap,
@@ -366,8 +392,8 @@ export async function runGeoCoreAnalysisPipeline(params: {
 	const { noDataPixels, aoiTotalPixels } = postClassification.filteredMetrics;
 	dataQuality.noDataPixels = noDataPixels;
 	dataQuality.aoiTotalPixels = aoiTotalPixels;
-	dataQuality.noDataPct =
-		aoiTotalPixels > 0 ? Number(((noDataPixels / aoiTotalPixels) * 100).toFixed(2)) : 0;
+	// A cobertura mínima já foi conferida acima, então a AOI sempre tem pixels
+	dataQuality.noDataPct = Number(((noDataPixels / aoiTotalPixels) * 100).toFixed(2));
 
 	return {
 		engineVersion: GEO_CORE_ENGINE_VERSION,

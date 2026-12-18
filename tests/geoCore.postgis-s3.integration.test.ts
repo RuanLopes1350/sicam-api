@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeDb, getPool } from '../src/config/dbConfig.js';
-import { runMigrations } from '../src/config/db/migrate.js';
+import { runMigrations } from '../src/config/db/runMigrations.js';
 import { ANALYSIS_PRESETS } from '../src/config/presets.js';
 import { closeS3, ensurePrivateBucket } from '../src/config/s3Config.js';
 import { storageRepository } from '../src/repository/storageRepository.js';

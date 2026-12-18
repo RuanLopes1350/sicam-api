@@ -38,6 +38,18 @@ export interface RenderEvidenceRastersResult {
 const FALLBACK_VISIBLE_BOUNDS: [number, number] = [0.01, 0.22];
 const FALLBACK_NIR_BOUNDS: [number, number] = [0.02, 0.45];
 
+// Procura a faixa do histograma em que a soma acumulada de pixels chega ao alvo.
+// O alvo nunca passa do total de pixels, então o laço sempre termina.
+function findBinWhereSumReaches(histogram: Uint32Array, target: number): number {
+	let bin = 0;
+	let sum = histogram[0]!;
+	while (sum < target) {
+		bin++;
+		sum += histogram[bin]!;
+	}
+	return bin;
+}
+
 // Spec Parte I - Seção 6: Stretch P2-P98 pareado entre T0 e T1 usando exclusivamente pixels sem nuvem
 export function computePairedCleanStretchBounds(
 	bandT0: Float32Array,
@@ -79,25 +91,10 @@ export function computePairedCleanStretchBounds(
 	}
 
 	const targetP2 = Math.max(1, Math.floor(cleanSampleCount * 0.02));
-	const targetP98 = Math.min(cleanSampleCount, Math.ceil(cleanSampleCount * 0.98));
+	const targetP98 = Math.ceil(cleanSampleCount * 0.98);
 
-	let cumulative = 0;
-	let p2Bin = -1;
-	let p98Bin = bins;
-
-	for (let b = 0; b <= bins; b++) {
-		cumulative += histogram[b]!;
-		if (p2Bin === -1 && cumulative >= targetP2) {
-			p2Bin = b;
-		}
-		if (cumulative >= targetP98) {
-			p98Bin = b;
-			break;
-		}
-	}
-
-	const p2 = (p2Bin === -1 ? 0 : p2Bin) / bins;
-	const p98 = p98Bin / bins;
+	const p2 = findBinWhereSumReaches(histogram, targetP2) / bins;
+	const p98 = findBinWhereSumReaches(histogram, targetP98) / bins;
 
 	if (p98 - p2 < 1e-4) {
 		return {
@@ -181,13 +178,10 @@ function stretchValueToByte(
 	invGamma: number,
 	microContrast = false,
 ): number {
-	const span = bounds.p98 - bounds.p2;
-	if (span <= 0) {
-		return 0;
-	}
-	const norm = (val - bounds.p2) / span;
+	// Os limites sempre vêm com p98 maior que p2 (há um vão mínimo garantido na criação deles)
+	const norm = (val - bounds.p2) / (bounds.p98 - bounds.p2);
 	const clamped = norm <= 0 ? 0 : norm >= 1 ? 1 : norm;
-	let adjusted = invGamma === 1 ? clamped : Math.pow(clamped, invGamma);
+	let adjusted = Math.pow(clamped, invGamma);
 	if (microContrast) {
 		// Curva S suave (15% smoothstep) recupera microcontraste sem clipping de sombras ou brilhos
 		const sCurve = adjusted * adjusted * (3 - 2 * adjusted);
@@ -221,7 +215,7 @@ function buildCompositeRgbaBuffer(params: {
 		microContrast = false,
 	} = params;
 	const rgba = new Uint8Array(pixelCount * 4);
-	const invGamma = gamma === 1 ? 1 : 1 / gamma;
+	const invGamma = 1 / gamma;
 
 	for (let i = 0; i < pixelCount; i++) {
 		const offset = i * 4;
@@ -322,11 +316,9 @@ async function encodeLosslessPngEvidence(
 	};
 }
 
-/**
- * Compensa o desfoque óptico (MTF/PSF) do sensor Sentinel-2 em grade nativa de 10 m
- * usando filtro unsharp puramente em luminância (Rec.709), preservando cromaticidade
- * e ignorando vizinhos nodata (alpha === 0).
- */
+// Compensa o desfoque óptico (MTF/PSF) do sensor Sentinel-2 em grade nativa de 10 m
+// usando filtro unsharp puramente em luminância (Rec.709), preservando cromaticidade
+// e ignorando vizinhos nodata (alpha === 0).
 export function applyNativeLuminanceMtfSharpen(
 	rgba: Uint8Array,
 	width: number,
@@ -419,7 +411,8 @@ export async function progressiveResizeToPng(params: {
 	let curH = srcHeightPx;
 	let current = params.pipeline;
 
-	while (curW < dstWidthPx || curH < dstHeightPx) {
+	// Cada volta dobra o tamanho até chegar ao destino; a última volta devolve o PNG
+	while (true) {
 		const nextW =
 			curW < dstWidthPx ? Math.min(dstWidthPx, Math.max(curW + 1, curW * 2)) : dstWidthPx;
 		const nextH =
@@ -452,14 +445,10 @@ export async function progressiveResizeToPng(params: {
 		curW = info.width;
 		curH = info.height;
 	}
-
-	return current.png({ compressionLevel }).toBuffer();
 }
 
-/**
- * Super-amostra PNGs de evidência Sentinel-2 (2x..4x em oitavas com lanczos3 + sharpen)
- * para exibição nítida no slider WebGL sem alterar o hash de custódia em S3.
- */
+// Super-amostra PNGs de evidência Sentinel-2 (2x..4x em oitavas com lanczos3 + sharpen)
+// para exibição nítida no slider WebGL sem alterar o hash de custódia em S3.
 export async function upscaleEvidencePngProgressively(
 	pngBuffer: Buffer,
 	factor: number,
@@ -471,11 +460,9 @@ export async function upscaleEvidencePngProgressively(
 	}
 
 	const meta = await sharp(pngBuffer).metadata();
-	const srcW = meta.width ?? 0;
-	const srcH = meta.height ?? 0;
-	if (srcW <= 0 || srcH <= 0) {
-		return pngBuffer;
-	}
+	// Todo PNG válido informa largura e altura
+	const srcW = meta.width!;
+	const srcH = meta.height!;
 
 	const dstW = srcW * safeFactor;
 	const dstH = srcH * safeFactor;
@@ -501,154 +488,95 @@ export async function upscaleEvidencePngProgressively(
 }
 
 // Spec Parte I - Seção 6: Geração dos 5 arquivos PNG lossless de evidência visual via sharp
+type SceneBands = Pick<CanonicalSceneBands, 'blue' | 'green' | 'red' | 'nir' | 'scl'>;
+
+// Limites de contraste de um canal da falsa-cor: percentis da cena limpa, presos a uma faixa razoável
+function falseColorChannelBounds(
+	band: Float32Array,
+	scl: Uint8Array,
+	fallback: [number, number],
+	clampLow: number,
+	clampHigh: number,
+) {
+	return clampFalseColorChannelBounds(computeSceneChannelPercentiles(band, scl, fallback), clampLow, clampHigh);
+}
+
+// Gera, para uma cena, a imagem em cor real (RGB) e a falsa-cor (NIR, vermelho, verde), as duas com nitidez leve.
+// A falsa-cor mostra vegetação saudável em vermelho vivo; por isso o canal vermelho da imagem é a banda NIR.
+function renderSceneColorBuffers(scene: SceneBands, grid: CanonicalGrid) {
+	const pixelCount = grid.pixelCount;
+	const trueColorBounds = computeSceneTrueColorStretchBounds(scene);
+
+	const trueColorRgba = buildCompositeRgbaBuffer({
+		pixelCount,
+		rBand: scene.red,
+		gBand: scene.green,
+		bBand: scene.blue,
+		scl: scene.scl,
+		rBounds: trueColorBounds.red,
+		gBounds: trueColorBounds.green,
+		bBounds: trueColorBounds.blue,
+		gamma: 1.3,
+		microContrast: true,
+	});
+
+	const falseColorRgba = buildCompositeRgbaBuffer({
+		pixelCount,
+		rBand: scene.nir,
+		gBand: scene.red,
+		bBand: scene.green,
+		scl: scene.scl,
+		rBounds: falseColorChannelBounds(scene.nir, scene.scl, FALLBACK_NIR_BOUNDS, 0.2, 0.55),
+		gBounds: falseColorChannelBounds(scene.red, scene.scl, FALLBACK_VISIBLE_BOUNDS, 0.12, 0.3),
+		bBounds: falseColorChannelBounds(scene.green, scene.scl, FALLBACK_VISIBLE_BOUNDS, 0.12, 0.3),
+		gamma: 1.25,
+	});
+
+	return {
+		trueColor: applyNativeLuminanceMtfSharpen(trueColorRgba, grid.width, grid.height, 0.85),
+		falseColor: applyNativeLuminanceMtfSharpen(falseColorRgba, grid.width, grid.height, 0.85),
+	};
+}
+
+// Receita: 1. conferir tamanhos, 2. medir os limites de contraste pareados, 3. montar RGB e falsa-cor de T0 e T1,
+// 4. montar a máscara de mudança, 5. codificar os 5 PNGs sem perdas
 export async function renderCanonicalEvidenceRasters(params: {
 	grid: CanonicalGrid;
-	t0: Pick<CanonicalSceneBands, 'blue' | 'green' | 'red' | 'nir' | 'scl'>;
-	t1: Pick<CanonicalSceneBands, 'blue' | 'green' | 'red' | 'nir' | 'scl'>;
+	t0: SceneBands;
+	t1: SceneBands;
 	filteredClassMap: Uint8Array;
 }): Promise<RenderEvidenceRastersResult> {
 	const { grid, t0, t1, filteredClassMap } = params;
-	const n = grid.pixelCount;
 
-	if (
-		t0.blue.length !== n ||
-		t0.green.length !== n ||
-		t0.red.length !== n ||
-		t0.nir.length !== n ||
-		t0.scl.length !== n ||
-		t1.blue.length !== n ||
-		t1.green.length !== n ||
-		t1.red.length !== n ||
-		t1.nir.length !== n ||
-		t1.scl.length !== n ||
-		filteredClassMap.length !== n
-	) {
+	const allBuffers = [
+		t0.blue, t0.green, t0.red, t0.nir, t0.scl,
+		t1.blue, t1.green, t1.red, t1.nir, t1.scl,
+		filteredClassMap,
+	];
+	if (allBuffers.some((buffer) => buffer.length !== grid.pixelCount)) {
 		throw new DomainError(
 			'ERR_INTERNAL_SERVER_ERROR',
 			'Dimensões inconsistentes dos buffers espectrais para renderização dos rasters PNG.',
 		);
 	}
 
+	// Limites pareados: T0 e T1 usam o mesmo esticamento, para a comparação visual ser justa
 	const stretchAudit = {
 		blue: computePairedCleanStretchBounds(t0.blue, t0.scl, t1.blue, t1.scl, FALLBACK_VISIBLE_BOUNDS),
-		green: computePairedCleanStretchBounds(
-			t0.green,
-			t0.scl,
-			t1.green,
-			t1.scl,
-			FALLBACK_VISIBLE_BOUNDS,
-		),
+		green: computePairedCleanStretchBounds(t0.green, t0.scl, t1.green, t1.scl, FALLBACK_VISIBLE_BOUNDS),
 		red: computePairedCleanStretchBounds(t0.red, t0.scl, t1.red, t1.scl, FALLBACK_VISIBLE_BOUNDS),
 		nir: computePairedCleanStretchBounds(t0.nir, t0.scl, t1.nir, t1.scl, FALLBACK_NIR_BOUNDS),
 	};
 
-	const t0TrueColor = computeSceneTrueColorStretchBounds(t0);
-	const t1TrueColor = computeSceneTrueColorStretchBounds(t1);
-
-	const t0NirBounds = clampFalseColorChannelBounds(
-		computeSceneChannelPercentiles(t0.nir, t0.scl, FALLBACK_NIR_BOUNDS),
-		0.2,
-		0.55,
-	);
-	const t0RedFcBounds = clampFalseColorChannelBounds(
-		computeSceneChannelPercentiles(t0.red, t0.scl, FALLBACK_VISIBLE_BOUNDS),
-		0.12,
-		0.3,
-	);
-	const t0GreenFcBounds = clampFalseColorChannelBounds(
-		computeSceneChannelPercentiles(t0.green, t0.scl, FALLBACK_VISIBLE_BOUNDS),
-		0.12,
-		0.3,
-	);
-
-	const t1NirBounds = clampFalseColorChannelBounds(
-		computeSceneChannelPercentiles(t1.nir, t1.scl, FALLBACK_NIR_BOUNDS),
-		0.2,
-		0.55,
-	);
-	const t1RedFcBounds = clampFalseColorChannelBounds(
-		computeSceneChannelPercentiles(t1.red, t1.scl, FALLBACK_VISIBLE_BOUNDS),
-		0.12,
-		0.3,
-	);
-	const t1GreenFcBounds = clampFalseColorChannelBounds(
-		computeSceneChannelPercentiles(t1.green, t1.scl, FALLBACK_VISIBLE_BOUNDS),
-		0.12,
-		0.3,
-	);
-
-	const t0RgbRgba = buildCompositeRgbaBuffer({
-		pixelCount: n,
-		rBand: t0.red,
-		gBand: t0.green,
-		bBand: t0.blue,
-		scl: t0.scl,
-		rBounds: t0TrueColor.red,
-		gBounds: t0TrueColor.green,
-		bBounds: t0TrueColor.blue,
-		gamma: 1.3,
-		microContrast: true,
-	});
-
-	const t1RgbRgba = buildCompositeRgbaBuffer({
-		pixelCount: n,
-		rBand: t1.red,
-		gBand: t1.green,
-		bBand: t1.blue,
-		scl: t1.scl,
-		rBounds: t1TrueColor.red,
-		gBounds: t1TrueColor.green,
-		bBounds: t1TrueColor.blue,
-		gamma: 1.3,
-		microContrast: true,
-	});
-
-	const t0FalseColorRgba = buildCompositeRgbaBuffer({
-		pixelCount: n,
-		rBand: t0.nir,
-		gBand: t0.red,
-		bBand: t0.green,
-		scl: t0.scl,
-		rBounds: t0NirBounds,
-		gBounds: t0RedFcBounds,
-		bBounds: t0GreenFcBounds,
-		gamma: 1.25,
-	});
-
-	const t1FalseColorRgba = buildCompositeRgbaBuffer({
-		pixelCount: n,
-		rBand: t1.nir,
-		gBand: t1.red,
-		bBand: t1.green,
-		scl: t1.scl,
-		rBounds: t1NirBounds,
-		gBounds: t1RedFcBounds,
-		bBounds: t1GreenFcBounds,
-		gamma: 1.25,
-	});
-
-	const t0RgbSharpened = applyNativeLuminanceMtfSharpen(t0RgbRgba, grid.width, grid.height, 0.85);
-	const t1RgbSharpened = applyNativeLuminanceMtfSharpen(t1RgbRgba, grid.width, grid.height, 0.85);
-	const t0FcSharpened = applyNativeLuminanceMtfSharpen(
-		t0FalseColorRgba,
-		grid.width,
-		grid.height,
-		0.85,
-	);
-	const t1FcSharpened = applyNativeLuminanceMtfSharpen(
-		t1FalseColorRgba,
-		grid.width,
-		grid.height,
-		0.85,
-	);
-
+	const t0Colors = renderSceneColorBuffers(t0, grid);
+	const t1Colors = renderSceneColorBuffers(t1, grid);
 	const deltaMaskRgba = buildDeltaMaskRgbaBuffer(filteredClassMap);
 
 	const [t0Rgb, t1Rgb, t0FalseColor, t1FalseColor, deltaNdviMask] = await Promise.all([
-		encodeLosslessPngEvidence('t0_rgb', t0RgbSharpened, grid),
-		encodeLosslessPngEvidence('t1_rgb', t1RgbSharpened, grid),
-		encodeLosslessPngEvidence('t0_false_color', t0FcSharpened, grid),
-		encodeLosslessPngEvidence('t1_false_color', t1FcSharpened, grid),
+		encodeLosslessPngEvidence('t0_rgb', t0Colors.trueColor, grid),
+		encodeLosslessPngEvidence('t1_rgb', t1Colors.trueColor, grid),
+		encodeLosslessPngEvidence('t0_false_color', t0Colors.falseColor, grid),
+		encodeLosslessPngEvidence('t1_false_color', t1Colors.falseColor, grid),
 		encodeLosslessPngEvidence('delta_ndvi_mask', deltaMaskRgba, grid),
 	]);
 

@@ -44,4 +44,28 @@ describe('gridProjector - reprojeção por malha interpolada', () => {
 		proj.fillRow(10, x, y);
 		expect(Number.isFinite(x[5]!) && Number.isFinite(y[5]!)).toBe(true);
 	});
+
+	it('grade de uma coluna ou de uma linha só (sem o que interpolar) devolve o próprio ponto', () => {
+		const tiny = { ...createCanonicalGrid(aoi, 31980, 8_000_000), width: 1, height: 1, pixelCount: 1 };
+		const proj = createLatticeRowProjector(tiny, 'EPSG:31980', 'EPSG:32719');
+		const x = new Float64Array(1);
+		const y = new Float64Array(1);
+
+		proj.fillRow(0, x, y);
+
+		const [ex, ey] = projectCoords('EPSG:31980', 'EPSG:32719', tiny.e0 + 5, tiny.n1 - 5);
+		expect(Math.hypot(x[0]! - ex, y[0]! - ey)).toBeLessThan(0.5);
+	});
+
+	it('malha com passo maior que a grade e uma só linha', () => {
+		const flat = { ...createCanonicalGrid(aoi, 31980, 8_000_000), height: 1, pixelCount: 0 };
+		flat.pixelCount = flat.width;
+		const proj = createLatticeRowProjector(flat, 'EPSG:31980', 'EPSG:32719', 16);
+		const x = new Float64Array(flat.width);
+		const y = new Float64Array(flat.width);
+
+		proj.fillRow(0, x, y);
+
+		expect(Number.isFinite(x[flat.width - 1]!)).toBe(true);
+	});
 });

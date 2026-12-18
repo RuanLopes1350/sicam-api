@@ -38,6 +38,23 @@ describe('quadro temporal e coordenadas da carta-imagem', () => {
 		expect(svg).toContain('>N</text>');
 	});
 
+	it('quadro enorme usa o maior espaçamento de coordenadas; quadro minúsculo usa a menor barra de escala', () => {
+		const panel = (halfSizeM: number) =>
+			renderTemporalPanelSvg({
+				jpegDataUri: 'data:image/jpeg;base64,AAAA',
+				widthPx: 500,
+				heightPx: 500,
+				bboxUtm: [813000 - halfSizeM, 8593000 - halfSizeM, 813000 + halfSizeM, 8593000 + halfSizeM],
+				utmSrid: 31980,
+				aoiRings4674: [[[-60.12, -12.71], [-60.119, -12.71], [-60.119, -12.709], [-60.12, -12.71]]],
+				label: 'x',
+				nameForClip: 't',
+			});
+
+		expect(panel(300_000)).toContain('5 km');
+		expect(panel(10)).toContain('50 m');
+	});
+
 	it('distribui os quadros numa folha quando cabem e pagina quando passam de 8', () => {
 		const common = {
 			protocolCode: 'P', seriesNumber: 1, title: 'T', municipality: 'M', uf: 'RO', utmSrid: 31980, aoiAreaHa: 1,
@@ -77,7 +94,7 @@ describe('quadro temporal e coordenadas da carta-imagem', () => {
 			aoiVertices: [{ lon: -60.1, lat: -12.7, e: 812796, n: 8593799 }], imageryLine: 'Sentinel-2', responsible: { name: null, document: null, municipality: null },
 			issuerLine: 'x', emittedAtLabel: 'y', fingerprintShort: '#z',
 		} as unknown as SheetCommon;
-		const html = buildMainSheet(common, { mapSvg: '<svg id="mapa"/>', sketchSvg: '<svg id="croqui"/>', roadsAvailable: true, referenceLabel: 'ref', findings: [['Resultado', 'ok']] });
+		const html = buildMainSheet(common, { mapSvg: '<svg id="mapa"/>', sketchSvg: '<svg id="croqui"/>', roadsAvailable: true, referenceLabel: 'ref', outcomeLabel: 'ok', automaticAreas: { referenceDate: '15/09/2026', clearedNow: null, suppression: null, anchor: null } });
 		for (const t of ['id="mapa"', 'id="croqui"', 'Legenda', 'Vértices da AOI', 'Carta elaborada através de', 'Identificação do responsável', 'Município de Vilhena', '90,6480']) {
 			expect(html).toContain(t);
 		}

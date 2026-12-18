@@ -18,10 +18,11 @@ export async function checkIdempotencyOrReplay(
 	reply: FastifyReply,
 	scope: string,
 ): Promise<{ redisKey: string; payloadHash: string; replayed: boolean }> {
+	// O Node junta cabeçalhos repetidos em um texto só, então o valor é texto ou não existe
 	const headerVal = request.headers['idempotency-key'];
-	const rawKey = Array.isArray(headerVal) ? headerVal[0] : headerVal;
+	const rawKey = typeof headerVal === 'string' ? headerVal.trim() : '';
 
-	if (!rawKey || !UUID_V4_REGEX.test(rawKey.trim())) {
+	if (!UUID_V4_REGEX.test(rawKey)) {
 		throw new DomainError(
 			'ERR_VALIDATION_FAILED',
 			'O cabeçalho Idempotency-Key (UUID v4) é obrigatório para esta operação.',
@@ -32,7 +33,7 @@ export async function checkIdempotencyOrReplay(
 	}
 
 	const userId = request.authUser?.id ?? 'anonymous';
-	const normalizedKey = rawKey.trim().toLowerCase();
+	const normalizedKey = rawKey.toLowerCase();
 	const redisKey = `sicam:idemp:${scope}:${userId}:${normalizedKey}`;
 	const payloadHash = sha256Hex(JSON.stringify(request.body ?? null));
 

@@ -36,47 +36,10 @@ interface ComponentAccumulator {
 	maxRow: number;
 }
 
-// Spec Parte I - Seção 5.2: Two-Pass CCL 8-Vizinhos (Union-Find + Path Compression) + MMU + Agregação Espectral
-export function extractApprovedComponents8Conn(params: {
-	binaryMask: Uint8Array;
-	width: number;
-	height: number;
-	featureClass: FeatureClass;
-	minMappingUnitHa: number;
-	ndviT0: Float32Array;
-	ndviT1: Float32Array;
-	deltaNdvi: Float32Array;
-}): ConnectedComponentsResult {
-	const {
-		binaryMask,
-		width,
-		height,
-		featureClass,
-		minMappingUnitHa,
-		ndviT0,
-		ndviT1,
-		deltaNdvi,
-	} = params;
-
-	const length = width * height;
-	if (
-		width <= 0 ||
-		height <= 0 ||
-		binaryMask.length !== length ||
-		ndviT0.length !== length ||
-		ndviT1.length !== length ||
-		deltaNdvi.length !== length
-	) {
-		throw new DomainError(
-			'ERR_INTERNAL_SERVER_ERROR',
-			'Dimensões inconsistentes ao executar rotulagem de componentes conectados (CCL).',
-		);
-	}
-
-	// Evita erro IEEE-754 (ex: 0.14 / 0.01 = 14.000000000000002) mantendo arredondamento de 6 casas antes do ceil
-	const minPixelsRequired = Math.max(1, Math.ceil(Number((minMappingUnitHa * 100).toFixed(6))));
-
-	const labels = new Int32Array(length);
+// Primeira passada: dá um rótulo a cada pixel marcado e anota quais rótulos são vizinhos (mesmo componente).
+// Union-Find com compressão de caminho guarda as equivalências.
+function labelPixels(binaryMask: Uint8Array, width: number, height: number) {
+	const labels = new Int32Array(width * height);
 	const parent: number[] = [0];
 
 	function find(x: number): number {
@@ -93,116 +56,96 @@ export function extractApprovedComponents8Conn(params: {
 		return root;
 	}
 
-	function union(a: number, b: number): number {
-		let ra = find(a);
-		let rb = find(b);
-		if (ra === rb) {
-			return ra;
-		}
-		if (rb < ra) {
-			const tmp = ra;
-			ra = rb;
-			rb = tmp;
-		}
-		parent[rb] = ra;
-		return ra;
-	}
-
-	// Passo 1: Atribuição inicial e registro de equivalências em 8-conectividade
 	let nextLabel = 1;
 	for (let r = 0; r < height; r++) {
-		const rowOffset = r * width;
 		for (let c = 0; c < width; c++) {
-			const idx = rowOffset + c;
+			const idx = r * width + c;
 			if (binaryMask[idx] !== 1) {
 				continue;
 			}
 
-			let minNeighborRoot = 0;
-			const lTopLeft = r > 0 && c > 0 ? labels[idx - width - 1]! : 0;
-			const lTop = r > 0 ? labels[idx - width]! : 0;
-			const lTopRight = r > 0 && c + 1 < width ? labels[idx - width + 1]! : 0;
-			const lLeft = c > 0 ? labels[idx - 1]! : 0;
+			// Vizinhos já visitados (8-conectividade): noroeste, norte, nordeste e oeste. Zero = sem rótulo.
+			const neighborLabels = [
+				r > 0 && c > 0 ? labels[idx - width - 1]! : 0,
+				r > 0 ? labels[idx - width]! : 0,
+				r > 0 && c + 1 < width ? labels[idx - width + 1]! : 0,
+				c > 0 ? labels[idx - 1]! : 0,
+			].filter((label) => label > 0);
 
-			if (lTopLeft > 0) {
-				const rt = find(lTopLeft);
-				minNeighborRoot = minNeighborRoot === 0 || rt < minNeighborRoot ? rt : minNeighborRoot;
+			if (neighborLabels.length === 0) {
+				parent.push(nextLabel);
+				labels[idx] = nextLabel;
+				nextLabel++;
+				continue;
 			}
-			if (lTop > 0) {
-				const rt = find(lTop);
-				minNeighborRoot = minNeighborRoot === 0 || rt < minNeighborRoot ? rt : minNeighborRoot;
-			}
-			if (lTopRight > 0) {
-				const rt = find(lTopRight);
-				minNeighborRoot = minNeighborRoot === 0 || rt < minNeighborRoot ? rt : minNeighborRoot;
-			}
-			if (lLeft > 0) {
-				const rt = find(lLeft);
-				minNeighborRoot = minNeighborRoot === 0 || rt < minNeighborRoot ? rt : minNeighborRoot;
-			}
-
-			if (minNeighborRoot === 0) {
-				const label = nextLabel++;
-				parent.push(label);
-				labels[idx] = label;
-			} else {
-				labels[idx] = minNeighborRoot;
-				if (lTopLeft > 0) union(minNeighborRoot, lTopLeft);
-				if (lTop > 0) union(minNeighborRoot, lTop);
-				if (lTopRight > 0) union(minNeighborRoot, lTopRight);
-				if (lLeft > 0) union(minNeighborRoot, lLeft);
+			// O pixel fica com a menor raiz entre os vizinhos, e as outras raízes passam a apontar para ela
+			const neighborRoots = neighborLabels.map(find);
+			const smallestRoot = Math.min(...neighborRoots);
+			labels[idx] = smallestRoot;
+			for (const root of neighborRoots) {
+				if (root !== smallestRoot) parent[root] = smallestRoot;
 			}
 		}
 	}
+	return { labels, labelCount: nextLabel, find };
+}
 
-	if (nextLabel === 1) {
-		return {
-			components: [],
-			approvedMask: new Uint8Array(length),
-			discardedMmuComponents: 0,
-			discardedMmuPixels: 0,
-			minPixelsRequired,
-		};
+// Spec Parte I - Seção 5.2: Two-Pass CCL 8-Vizinhos (Union-Find + Path Compression) + MMU + Agregação Espectral
+function assertConsistentDimensions(width: number, height: number, ...arrays: ArrayLike<number>[]): void {
+	const length = width * height;
+	if (width <= 0 || height <= 0 || arrays.some((array) => array.length !== length)) {
+		throw new DomainError(
+			'ERR_INTERNAL_SERVER_ERROR',
+			'Dimensões inconsistentes ao executar rotulagem de componentes conectados (CCL).',
+		);
 	}
+}
 
-	// Achata equivalências e contabiliza pixels por raiz
-	const rootOf = new Int32Array(nextLabel);
-	const rootCounts = new Int32Array(nextLabel);
-	for (let lbl = 1; lbl < nextLabel; lbl++) {
-		rootOf[lbl] = find(lbl);
+// Passo 3: achata as equivalências (cada rótulo aponta direto para a raiz) e conta os pixels de cada raiz
+function flattenRootsAndCountPixels(labels: Int32Array, labelCount: number, find: (label: number) => number) {
+	const rootOf = new Int32Array(labelCount);
+	const rootCounts = new Int32Array(labelCount);
+	for (let label = 1; label < labelCount; label++) {
+		rootOf[label] = find(label);
 	}
-
-	for (let i = 0; i < length; i++) {
-		const lbl = labels[i]!;
-		if (lbl > 0) {
-			const rLbl = rootOf[lbl]!;
-			rootCounts[rLbl] = rootCounts[rLbl]! + 1;
+	for (let i = 0; i < labels.length; i++) {
+		const label = labels[i]!;
+		if (label > 0) {
+			rootCounts[rootOf[label]!] = rootCounts[rootOf[label]!]! + 1;
 		}
 	}
+	return { rootOf, rootCounts };
+}
 
-	// Filtro MMU e preparação dos acumuladores apenas para componentes aprovados
-	const rootToSlot = new Int32Array(nextLabel).fill(-1);
+// Passo 4: filtro da unidade mínima de mapeamento (MMU). Componente pequeno demais é descartado;
+// os demais ganham um acumulador e um "slot" (posição na lista de acumuladores).
+function allocateAccumulators(
+	rootOf: Int32Array,
+	rootCounts: Int32Array,
+	labelCount: number,
+	minPixelsRequired: number,
+	width: number,
+	height: number,
+) {
+	const rootToSlot = new Int32Array(labelCount).fill(-1);
 	const accumulators: ComponentAccumulator[] = [];
 	let discardedMmuComponents = 0;
 	let discardedMmuPixels = 0;
 
-	for (let lbl = 1; lbl < nextLabel; lbl++) {
-		if (rootOf[lbl] !== lbl) {
+	for (let label = 1; label < labelCount; label++) {
+		if (rootOf[label] !== label) {
 			continue;
 		}
-		const count = rootCounts[lbl]!;
-		if (count === 0) {
-			continue;
-		}
+		// Todo rótulo raiz nasceu de um pixel, então a contagem é sempre maior que zero
+		const count = rootCounts[label]!;
 		if (count < minPixelsRequired) {
 			discardedMmuComponents++;
 			discardedMmuPixels += count;
 			continue;
 		}
-
-		rootToSlot[lbl] = accumulators.length;
+		rootToSlot[label] = accumulators.length;
 		accumulators.push({
-			rootLabel: lbl,
+			rootLabel: label,
 			pixelCount: count,
 			pixelIndices: new Uint32Array(count),
 			writeCursor: 0,
@@ -216,41 +159,45 @@ export function extractApprovedComponents8Conn(params: {
 			maxRow: -1,
 		});
 	}
+	return { rootToSlot, accumulators, discardedMmuComponents, discardedMmuPixels };
+}
 
-	const approvedMask = new Uint8Array(length);
-	if (accumulators.length === 0) {
-		return {
-			components: [],
-			approvedMask,
-			discardedMmuComponents,
-			discardedMmuPixels,
-			minPixelsRequired,
-		};
-	}
+// Passo 5: segunda passada. Marca os pixels aprovados e acumula posição, caixa e médias de NDVI de cada componente.
+function fillAccumulators(args: {
+	labels: Int32Array;
+	rootOf: Int32Array;
+	rootToSlot: Int32Array;
+	accumulators: ComponentAccumulator[];
+	width: number;
+	height: number;
+	ndviT0: Float32Array;
+	ndviT1: Float32Array;
+	deltaNdvi: Float32Array;
+}): Uint8Array {
+	const { labels, rootOf, rootToSlot, accumulators, width, height, ndviT0, ndviT1, deltaNdvi } = args;
+	const approvedMask = new Uint8Array(width * height);
 
-	// Passo 2 (varredura única): preenche approvedMask, pixelIndices, bbox e agregação espectral
 	for (let r = 0; r < height; r++) {
-		const rowOffset = r * width;
 		for (let c = 0; c < width; c++) {
-			const i = rowOffset + c;
-			const lbl = labels[i]!;
-			if (lbl === 0) {
+			const i = r * width + c;
+			const label = labels[i]!;
+			if (label === 0) {
 				continue;
 			}
-			const slotIdx = rootToSlot[rootOf[lbl]!]!;
-			if (slotIdx < 0) {
+			const slot = rootToSlot[rootOf[label]!]!;
+			if (slot < 0) {
 				continue;
 			}
 
 			approvedMask[i] = 1;
-			const acc = accumulators[slotIdx]!;
+			const acc = accumulators[slot]!;
 			acc.pixelIndices[acc.writeCursor++] = i;
+			acc.minCol = Math.min(acc.minCol, c);
+			acc.maxCol = Math.max(acc.maxCol, c);
+			acc.minRow = Math.min(acc.minRow, r);
+			acc.maxRow = Math.max(acc.maxRow, r);
 
-			if (c < acc.minCol) acc.minCol = c;
-			if (c > acc.maxCol) acc.maxCol = c;
-			if (r < acc.minRow) acc.minRow = r;
-			if (r > acc.maxRow) acc.maxRow = r;
-
+			// Pixel sem NDVI válido entra no componente, mas não na média
 			const v0 = ndviT0[i]!;
 			const v1 = ndviT1[i]!;
 			const vd = deltaNdvi[i]!;
@@ -262,33 +209,88 @@ export function extractApprovedComponents8Conn(params: {
 			}
 		}
 	}
+	return approvedMask;
+}
 
-	accumulators.sort((a, b) => {
-		if (b.pixelCount !== a.pixelCount) return b.pixelCount - a.pixelCount;
-		if (a.minRow !== b.minRow) return a.minRow - b.minRow;
-		return a.minCol - b.minCol;
-	});
+// Passo 6: ordena (maiores primeiro; empate pela posição, de cima para baixo e da esquerda para a direita) e calcula as médias
+function summarizeComponents(
+	accumulators: ComponentAccumulator[],
+	featureClass: FeatureClass,
+): ApprovedConnectedComponent[] {
+	accumulators.sort((a, b) => b.pixelCount - a.pixelCount || a.minRow - b.minRow || a.minCol - b.minCol);
 
-	const components: ApprovedConnectedComponent[] = accumulators.map((acc, index) => {
-		const denom = acc.spectralCount > 0 ? acc.spectralCount : 1;
+	return accumulators.map((acc, index) => {
+		const divisor = acc.spectralCount > 0 ? acc.spectralCount : 1;
 		return {
 			componentId: index + 1,
 			featureClass,
 			pixelCount: acc.pixelCount,
 			approxAreaHa: Number((acc.pixelCount * 0.01).toFixed(4)),
-			meanNdviT0: Number((acc.sumNdviT0 / denom).toFixed(4)),
-			meanNdviT1: Number((acc.sumNdviT1 / denom).toFixed(4)),
-			meanDeltaNdvi: Number((acc.sumDeltaNdvi / denom).toFixed(4)),
+			meanNdviT0: Number((acc.sumNdviT0 / divisor).toFixed(4)),
+			meanNdviT1: Number((acc.sumNdviT1 / divisor).toFixed(4)),
+			meanDeltaNdvi: Number((acc.sumDeltaNdvi / divisor).toFixed(4)),
 			bboxPx: [acc.minCol, acc.minRow, acc.maxCol, acc.maxRow],
 			pixelIndices: acc.pixelIndices,
 		};
 	});
+}
 
-	return {
-		components,
-		approvedMask,
+// Receita: 1. conferir tamanhos, 2. rotular os pixels vizinhos (8 direções), 3. achatar as raízes e contar,
+// 4. descartar o que é menor que a unidade mínima de mapeamento, 5. acumular dados de cada componente, 6. resumir.
+export function extractApprovedComponents8Conn(params: {
+	binaryMask: Uint8Array;
+	width: number;
+	height: number;
+	featureClass: FeatureClass;
+	minMappingUnitHa: number;
+	ndviT0: Float32Array;
+	ndviT1: Float32Array;
+	deltaNdvi: Float32Array;
+}): ConnectedComponentsResult {
+	const { binaryMask, width, height, featureClass, minMappingUnitHa, ndviT0, ndviT1, deltaNdvi } = params;
+	assertConsistentDimensions(width, height, binaryMask, ndviT0, ndviT1, deltaNdvi);
+	const length = width * height;
+
+	// Evita erro IEEE-754 (ex: 0.14 / 0.01 = 14.000000000000002) mantendo arredondamento de 6 casas antes do ceil
+	const minPixelsRequired = Math.max(1, Math.ceil(Number((minMappingUnitHa * 100).toFixed(6))));
+	const emptyResult = (discardedMmuComponents: number, discardedMmuPixels: number): ConnectedComponentsResult => ({
+		components: [],
+		approvedMask: new Uint8Array(length),
 		discardedMmuComponents,
 		discardedMmuPixels,
 		minPixelsRequired,
-	};
+	});
+
+	const { labels, labelCount, find } = labelPixels(binaryMask, width, height);
+	if (labelCount === 1) {
+		return emptyResult(0, 0);
+	}
+
+	const { rootOf, rootCounts } = flattenRootsAndCountPixels(labels, labelCount, find);
+	const { rootToSlot, accumulators, discardedMmuComponents, discardedMmuPixels } = allocateAccumulators(
+		rootOf,
+		rootCounts,
+		labelCount,
+		minPixelsRequired,
+		width,
+		height,
+	);
+	if (accumulators.length === 0) {
+		return emptyResult(discardedMmuComponents, discardedMmuPixels);
+	}
+
+	const approvedMask = fillAccumulators({
+		labels,
+		rootOf,
+		rootToSlot,
+		accumulators,
+		width,
+		height,
+		ndviT0,
+		ndviT1,
+		deltaNdvi,
+	});
+	const components = summarizeComponents(accumulators, featureClass);
+
+	return { components, approvedMask, discardedMmuComponents, discardedMmuPixels, minPixelsRequired };
 }

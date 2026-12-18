@@ -1,9 +1,10 @@
 import { fromCustomClient, type GeoTIFFImage, type TypedArray } from 'geotiff';
 import type { StacProvider } from '../../../config/db/schema/enums.js';
 import type { SafeFetchOptions } from '../../helpers/antiSsrfHttp.js';
-import { INPE_BDC_ALBERS_CODE, isEquivalentUtmZone, projectCoords } from '../projRegistry.js';
+import { isEquivalentUtmZone, projectCoords } from '../projRegistry.js';
 import { AntiSsrfGeoTiffClient, classifySclPixel } from '../sclAnalyzer.js';
 import type { StacItemRaw } from '../stacClient.js';
+import { resolveGeoTiffCrs } from '../tileCrs.js';
 import { type CanonicalGrid, colToCenterE, rowToCenterN } from './canonicalGrid.js';
 import { createLatticeRowProjector } from './gridProjector.js';
 import {
@@ -49,26 +50,6 @@ interface SampledRasterWindow {
 	winWidth: number;
 	winHeight: number;
 	nodata: number;
-}
-
-function resolveTileCrs(image: GeoTIFFImage, item: StacItemRaw, provider: StacProvider): string {
-	const geoKeys = image.getGeoKeys();
-	const projected = geoKeys?.ProjectedCSTypeGeoKey;
-	if (typeof projected === 'number' && projected > 1000 && projected !== 32767) {
-		return `EPSG:${projected}`;
-	}
-	const geographic = geoKeys?.GeographicTypeGeoKey;
-	if (typeof geographic === 'number' && geographic > 1000 && geographic !== 32767) {
-		return `EPSG:${geographic}`;
-	}
-	const itemEpsg = item.properties['proj:epsg'];
-	if (typeof itemEpsg === 'number' && Number.isInteger(itemEpsg) && itemEpsg > 1000) {
-		return `EPSG:${itemEpsg}`;
-	}
-	if (provider === 'inpe_bdc') {
-		return INPE_BDC_ALBERS_CODE;
-	}
-	return 'EPSG:4326';
 }
 
 function computeProjectedPixelWindow(
@@ -120,7 +101,6 @@ function computeProjectedPixelWindow(
 export async function readBandWindow(params: {
 	href: string;
 	utmCrs: string;
-	tileCrsFallback: string;
 	sirgasUtmSrid: number;
 	boundaryPointsUtm: ReadonlyArray<[number, number]>;
 	item: StacItemRaw;
@@ -131,7 +111,7 @@ export async function readBandWindow(params: {
 	const tiff = await fromCustomClient(client, { maxRanges: 0, allowFullFile: false });
 	const image = await tiff.getImage(0);
 
-	const tileCrs = resolveTileCrs(image, params.item, params.provider) || params.tileCrsFallback;
+	const tileCrs = resolveGeoTiffCrs(image, params.item.properties['proj:epsg'], params.provider === 'inpe_bdc');
 	const sameUtm = isEquivalentUtmZone(params.sirgasUtmSrid, tileCrs);
 
 	const win = computeProjectedPixelWindow(
@@ -190,37 +170,11 @@ export function sampleNearestValue(win: SampledRasterWindow, tx: number, ty: num
 	return Number(win.data[localRow * win.winWidth + localCol]);
 }
 
-// Spec Parte I - Seção 2.2 e 2.3: Leitura COG via HTTP Range (4 bandas paralelas) + Mosaico Multi-Tile
-export async function readCanonicalSceneBands(params: {
-	grid: CanonicalGrid;
-	provider: StacProvider;
-	items: ReadonlyArray<StacItemRaw>;
-	safeFetchOptions?: SafeFetchOptions;
-	// 'red_nir': lê só RED, NIR e SCL (suficiente para NDVI; ~40% menos requisições). BLUE/GREEN ficam NaN.
-	opticalBands?: 'all' | 'red_nir';
-}): Promise<CanonicalSceneBands> {
-	const { grid, provider, items } = params;
-	const needsVisible = (params.opticalBands ?? 'all') === 'all';
-	const safeFetchOptions: SafeFetchOptions = {
-		timeoutMs: 25_000,
-		...params.safeFetchOptions,
-	};
-
-	const blue = new Float32Array(grid.pixelCount).fill(Number.NaN);
-	const green = new Float32Array(grid.pixelCount).fill(Number.NaN);
-	const red = new Float32Array(grid.pixelCount).fill(Number.NaN);
-	const nir = new Float32Array(grid.pixelCount).fill(Number.NaN);
-	const scl = new Uint8Array(grid.pixelCount).fill(0);
-
-	// Precedência de mosaico: 0 = NoData, 1 = Obstruído por nuvem/sombra, 2 = Pixel válido limpo
-	const qualityRank = new Uint8Array(grid.pixelCount);
-	const radiometryAudit: TileRadiometryAudit[] = [];
-	const tileReports: TileReadReport[] = [];
-
-	const utmCrs = `EPSG:${grid.utmSrid}`;
+// 4 cantos + 4 pontos médios das arestas da grade: base para saber qual janela do tile precisa ser lida
+function gridBoundaryPointsUtm(grid: CanonicalGrid): Array<[number, number]> {
 	const eMid = (grid.e0 + grid.e1) / 2;
 	const nMid = (grid.n0 + grid.n1) / 2;
-	const boundaryPointsUtm: ReadonlyArray<[number, number]> = [
+	return [
 		[grid.e0, grid.n0],
 		[grid.e1, grid.n0],
 		[grid.e1, grid.n1],
@@ -230,15 +184,195 @@ export async function readCanonicalSceneBands(params: {
 		[eMid, grid.n1],
 		[grid.e0, nMid],
 	];
+}
+
+// Resultado da mesclagem de todos os tiles: bandas em reflectância, SCL e, por pixel, a "qualidade" já guardada.
+// Precedência de mosaico (qualityRank): 0 = sem dado, 1 = obstruído por nuvem ou sombra, 2 = pixel válido e limpo.
+interface SceneArrays {
+	blue: Float32Array;
+	green: Float32Array;
+	red: Float32Array;
+	nir: Float32Array;
+	scl: Uint8Array;
+	qualityRank: Uint8Array;
+}
+
+function createEmptySceneArrays(pixelCount: number): SceneArrays {
+	return {
+		blue: new Float32Array(pixelCount).fill(Number.NaN),
+		green: new Float32Array(pixelCount).fill(Number.NaN),
+		red: new Float32Array(pixelCount).fill(Number.NaN),
+		nir: new Float32Array(pixelCount).fill(Number.NaN),
+		scl: new Uint8Array(pixelCount).fill(0),
+		qualityRank: new Uint8Array(pixelCount),
+	};
+}
+
+type BandRead = Awaited<ReturnType<typeof readBandWindow>>;
+
+// Janelas já lidas de um tile. Azul e verde ficam nulas quando só RED e NIR foram pedidos.
+interface TileWindows {
+	scl: SampledRasterWindow;
+	blue: SampledRasterWindow | null;
+	green: SampledRasterWindow | null;
+	red: SampledRasterWindow;
+	nir: SampledRasterWindow;
+	tileCrs: string;
+}
+
+interface TileReadContext {
+	grid: CanonicalGrid;
+	provider: StacProvider;
+	utmCrs: string;
+	boundaryPointsUtm: ReadonlyArray<[number, number]>;
+	safeFetchOptions: SafeFetchOptions;
+	needsVisible: boolean;
+}
+
+// Lê as janelas de um tile. Começa pela SCL: se ela não cruza a grade, nem baixa as bandas ópticas.
+// Devolve o motivo (`status`) quando o tile não pode ser usado.
+async function readTileWindows(
+	item: StacItemRaw,
+	ctx: TileReadContext,
+): Promise<{ windows: TileWindows } | { status: 'outside_window' | 'optical_unreadable' }> {
+	const { grid, provider, utmCrs, boundaryPointsUtm, safeFetchOptions, needsVisible } = ctx;
+	const readBand = (href: string): Promise<BandRead> =>
+		readBandWindow({
+			href,
+			utmCrs,
+			sirgasUtmSrid: grid.utmSrid,
+			boundaryPointsUtm,
+			item,
+			provider,
+			safeFetchOptions,
+		});
+
+	// Resolve os cinco assets antes de ler qualquer coisa: item sem algum deles falha logo, como read_error
+	const assets = {
+		scl: resolveBandAsset(item, provider, 'SCL'),
+		blue: resolveBandAsset(item, provider, 'BLUE'),
+		green: resolveBandAsset(item, provider, 'GREEN'),
+		red: resolveBandAsset(item, provider, 'RED'),
+		nir: resolveBandAsset(item, provider, 'NIR'),
+	};
+
+	const sclRead = await readBand(assets.scl.href);
+	if (!sclRead) {
+		return { status: 'outside_window' };
+	}
+
+	// Limite de concorrência estrito: 4 bandas ópticas paralelas por job (Spec Seção 2.2)
+	const [blueRead, greenRead, redRead, nirRead] = await Promise.all([
+		needsVisible ? readBand(assets.blue.href) : Promise.resolve(null),
+		needsVisible ? readBand(assets.green.href) : Promise.resolve(null),
+		readBand(assets.red.href),
+		readBand(assets.nir.href),
+	]);
+
+	if ((needsVisible && (!blueRead || !greenRead)) || !redRead || !nirRead) {
+		return { status: 'optical_unreadable' };
+	}
+
+	return {
+		windows: {
+			scl: sclRead.sampled,
+			blue: blueRead?.sampled ?? null,
+			green: greenRead?.sampled ?? null,
+			red: redRead.sampled,
+			nir: nirRead.sampled,
+			tileCrs: redRead.tileCrs,
+		},
+	};
+}
+
+// Cola um tile na cena: para cada pixel da grade ainda sem pixel limpo, lê as bandas do tile e guarda se melhorar a qualidade
+function mosaicTileIntoScene(
+	scene: SceneArrays,
+	grid: CanonicalGrid,
+	windows: TileWindows,
+	calibrations: Record<OpticalBandName, RadiometricCalibration>,
+): void {
+	const utmCrs = `EPSG:${grid.utmSrid}`;
+	const sameUtm = isEquivalentUtmZone(grid.utmSrid, windows.tileCrs);
+
+	// Reprojeção fora do fuso da AOI: malha de controle esparsa + interpolação bilinear por linha
+	const rowProjector = sameUtm ? null : createLatticeRowProjector(grid, utmCrs, windows.tileCrs);
+	const txRow = new Float64Array(grid.width);
+	const tyRow = new Float64Array(grid.width);
+
+	for (let r = 0; r < grid.height; r++) {
+		const nCenter = rowToCenterN(grid, r);
+		const rowOffset = r * grid.width;
+		rowProjector?.fillRow(r, txRow, tyRow);
+
+		for (let c = 0; c < grid.width; c++) {
+			const idx = rowOffset + c;
+			if (scene.qualityRank[idx] === 2) {
+				continue;
+			}
+
+			const tx = rowProjector ? txRow[c]! : colToCenterE(grid, c);
+			const ty = rowProjector ? tyRow[c]! : nCenter;
+
+			// Pixel fora da imagem, valor zero ou valor "sem dado" do arquivo: nada a aproveitar aqui
+			const rawScl = sampleNearestValue(windows.scl, tx, ty);
+			const sclClass = classifySclPixel(rawScl, windows.scl.nodata);
+			if (sclClass === 'nodata') {
+				continue;
+			}
+
+			const boaBlue = dnToBoaReflectance(
+				windows.blue ? sampleNearestValue(windows.blue, tx, ty) : Number.NaN,
+				calibrations.BLUE,
+			);
+			const boaGreen = dnToBoaReflectance(
+				windows.green ? sampleNearestValue(windows.green, tx, ty) : Number.NaN,
+				calibrations.GREEN,
+			);
+			const boaRed = dnToBoaReflectance(sampleNearestValue(windows.red, tx, ty), calibrations.RED);
+			const boaNir = dnToBoaReflectance(sampleNearestValue(windows.nir, tx, ty), calibrations.NIR);
+
+			const hasValidOptical = !Number.isNaN(boaRed) && !Number.isNaN(boaNir);
+			const candidateRank = sclClass === 'clean' && hasValidOptical ? 2 : 1;
+
+			if (candidateRank > scene.qualityRank[idx]!) {
+				scene.qualityRank[idx] = candidateRank;
+				scene.scl[idx] = Math.trunc(rawScl) & 0xff;
+				scene.blue[idx] = boaBlue;
+				scene.green[idx] = boaGreen;
+				scene.red[idx] = boaRed;
+				scene.nir[idx] = boaNir;
+			}
+		}
+	}
+}
+
+// Spec Parte I - Seção 2.2 e 2.3: Leitura COG via HTTP Range (4 bandas paralelas) + Mosaico Multi-Tile.
+// Para cada tile: lê as janelas, registra o resultado no relatório e, se deu certo, cola o tile na cena.
+export async function readCanonicalSceneBands(params: {
+	grid: CanonicalGrid;
+	provider: StacProvider;
+	items: ReadonlyArray<StacItemRaw>;
+	safeFetchOptions?: SafeFetchOptions;
+	// 'red_nir': lê só RED, NIR e SCL (suficiente para NDVI; ~40% menos requisições). BLUE/GREEN ficam NaN.
+	opticalBands?: 'all' | 'red_nir';
+}): Promise<CanonicalSceneBands> {
+	const { grid, provider, items } = params;
+	const ctx: TileReadContext = {
+		grid,
+		provider,
+		utmCrs: `EPSG:${grid.utmSrid}`,
+		boundaryPointsUtm: gridBoundaryPointsUtm(grid),
+		safeFetchOptions: { timeoutMs: 25_000, ...params.safeFetchOptions },
+		needsVisible: (params.opticalBands ?? 'all') === 'all',
+	};
+
+	const scene = createEmptySceneArrays(grid.pixelCount);
+	const radiometryAudit: TileRadiometryAudit[] = [];
+	const tileReports: TileReadReport[] = [];
 
 	for (const item of items) {
 		try {
-			const sclAsset = resolveBandAsset(item, provider, 'SCL');
-			const blueAsset = resolveBandAsset(item, provider, 'BLUE');
-			const greenAsset = resolveBandAsset(item, provider, 'GREEN');
-			const redAsset = resolveBandAsset(item, provider, 'RED');
-			const nirAsset = resolveBandAsset(item, provider, 'NIR');
-
 			const calibrations: Record<OpticalBandName, RadiometricCalibration> = {
 				BLUE: resolveOpticalRadiometry(item, provider, 'BLUE'),
 				GREEN: resolveOpticalRadiometry(item, provider, 'GREEN'),
@@ -246,115 +380,15 @@ export async function readCanonicalSceneBands(params: {
 				NIR: resolveOpticalRadiometry(item, provider, 'NIR'),
 			};
 
-			// Lê SCL primeiro; se não intersectar a CanonicalGrid, pula as bandas ópticas
-			const sclRead = await readBandWindow({
-				href: sclAsset.href,
-				utmCrs,
-				tileCrsFallback: 'EPSG:4326',
-				sirgasUtmSrid: grid.utmSrid,
-				boundaryPointsUtm,
-				item,
-				provider,
-				safeFetchOptions,
-			});
-			if (!sclRead) {
-				tileReports.push({ itemId: item.id, status: 'outside_window' });
+			const result = await readTileWindows(item, ctx);
+			if ('status' in result) {
+				tileReports.push({ itemId: item.id, status: result.status });
 				continue;
 			}
 
-			// Limite de concorrência estrito: 4 bandas ópticas paralelas por job (Spec Seção 2.2)
-			const readOptical = (href: string) =>
-				readBandWindow({
-					href,
-					utmCrs,
-					tileCrsFallback: sclRead.tileCrs,
-					sirgasUtmSrid: grid.utmSrid,
-					boundaryPointsUtm,
-					item,
-					provider,
-					safeFetchOptions,
-				});
-			const [blueRead, greenRead, redRead, nirRead] = await Promise.all([
-				needsVisible ? readOptical(blueAsset.href) : Promise.resolve(null),
-				needsVisible ? readOptical(greenAsset.href) : Promise.resolve(null),
-				readOptical(redAsset.href),
-				readOptical(nirAsset.href),
-			]);
-
-			if ((needsVisible && (!blueRead || !greenRead)) || !redRead || !nirRead) {
-				tileReports.push({ itemId: item.id, status: 'optical_unreadable' });
-				continue;
-			}
-
-			const tileCrs = redRead.tileCrs;
-			const sameUtm = isEquivalentUtmZone(grid.utmSrid, tileCrs);
-
-			radiometryAudit.push({
-				itemId: item.id,
-				tileCrs,
-				calibrations,
-			});
-
+			radiometryAudit.push({ itemId: item.id, tileCrs: result.windows.tileCrs, calibrations });
 			tileReports.push({ itemId: item.id, status: 'used' });
-
-			// Reprojeção fora do fuso da AOI: malha de controle esparsa + interpolação bilinear por linha
-			const rowProjector = sameUtm ? null : createLatticeRowProjector(grid, utmCrs, tileCrs);
-			const txRow = new Float64Array(grid.width);
-			const tyRow = new Float64Array(grid.width);
-
-			const sclWin = sclRead.sampled;
-			const blueWin = blueRead?.sampled ?? null;
-			const greenWin = greenRead?.sampled ?? null;
-			const redWin = redRead.sampled;
-			const nirWin = nirRead.sampled;
-
-			for (let r = 0; r < grid.height; r++) {
-				const nCenter = rowToCenterN(grid, r);
-				const rowOffset = r * grid.width;
-				rowProjector?.fillRow(r, txRow, tyRow);
-
-				for (let c = 0; c < grid.width; c++) {
-					const idx = rowOffset + c;
-					if (qualityRank[idx] === 2) {
-						continue;
-					}
-
-					const tx = rowProjector ? txRow[c]! : colToCenterE(grid, c);
-					const ty = rowProjector ? tyRow[c]! : nCenter;
-
-					const rawScl = sampleNearestValue(sclWin, tx, ty);
-					if (!Number.isFinite(rawScl) || rawScl === sclWin.nodata || rawScl === 0) {
-						continue;
-					}
-
-					const sclClass = classifySclPixel(rawScl, sclWin.nodata);
-					if (sclClass === 'nodata') {
-						continue;
-					}
-
-					const rawBlue = blueWin ? sampleNearestValue(blueWin, tx, ty) : Number.NaN;
-					const rawGreen = greenWin ? sampleNearestValue(greenWin, tx, ty) : Number.NaN;
-					const rawRed = sampleNearestValue(redWin, tx, ty);
-					const rawNir = sampleNearestValue(nirWin, tx, ty);
-
-					const boaBlue = dnToBoaReflectance(rawBlue, calibrations.BLUE);
-					const boaGreen = dnToBoaReflectance(rawGreen, calibrations.GREEN);
-					const boaRed = dnToBoaReflectance(rawRed, calibrations.RED);
-					const boaNir = dnToBoaReflectance(rawNir, calibrations.NIR);
-
-					const hasValidOptical = !Number.isNaN(boaRed) && !Number.isNaN(boaNir);
-					const candidateRank = sclClass === 'clean' && hasValidOptical ? 2 : 1;
-
-					if (candidateRank > qualityRank[idx]!) {
-						qualityRank[idx] = candidateRank;
-						scl[idx] = Math.trunc(rawScl) & 0xff;
-						blue[idx] = boaBlue;
-						green[idx] = boaGreen;
-						red[idx] = boaRed;
-						nir[idx] = boaNir;
-					}
-				}
-			}
+			mosaicTileIntoScene(scene, grid, result.windows, calibrations);
 		} catch (err) {
 			tileReports.push({
 				itemId: item.id,
@@ -365,11 +399,11 @@ export async function readCanonicalSceneBands(params: {
 	}
 
 	return {
-		blue,
-		green,
-		red,
-		nir,
-		scl,
+		blue: scene.blue,
+		green: scene.green,
+		red: scene.red,
+		nir: scene.nir,
+		scl: scene.scl,
 		radiometryAudit,
 		tileReports,
 	};

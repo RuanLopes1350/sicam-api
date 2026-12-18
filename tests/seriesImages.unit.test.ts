@@ -51,6 +51,27 @@ describe('imagens avulsas da série', () => {
 		expect(data[3]).toBe(0); // canto sem feição = totalmente transparente
 	});
 
+	it('anel com menos de 3 pontos (na AOI ou na feição) não gera desenho', async () => {
+		const src = await rgb();
+		const frame = await buildSceneFrame(src, BBOX, 31980, 2);
+		const clean = await renderCleanScenePng(src, frame);
+		const line: [number, number][][] = [[[-60.12, -12.71], [-60.119, -12.71]]];
+
+		const mask = await renderAoiMaskScenePng(clean, line, frame);
+		const marks = await renderNdviMarkingsScenePng(clean, line, [{ featureClass: 'deforestation', geomRings4674: line }], frame);
+
+		for (const buf of [mask, marks]) {
+			expect((await sharp(buf).metadata()).width).toBe(frame.widthPx);
+		}
+	});
+
+	it('largura mínima pedida amplia mais que o fator básico', async () => {
+		const frame = await buildSceneFrame(await rgb(), BBOX, 31980, 2, [800400, 8590300, 800600, 8590500], 0.25, 150, 400);
+
+		expect(Math.max(frame.widthPx, frame.heightPx)).toBeGreaterThanOrEqual(400);
+		expect(frame.upscale).toBeGreaterThan(2);
+	});
+
 	it('world file georreferencia o canto superior esquerdo (centro do pixel)', async () => {
 		const frame = await buildSceneFrame(await rgb(), BBOX, 31980, 2);
 		const lines = buildWorldFile(frame).trim().split('\n').map(Number);

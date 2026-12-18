@@ -167,8 +167,10 @@ class TerritoryService {
 		for (const feat of munGeoJson.features) {
 			const codareaRaw =
 				feat.properties?.codarea ?? feat.properties?.CD_MUN ?? feat.properties?.id;
-			const ibgeCode = String(codareaRaw ?? '').padStart(7, '0');
-			if (!/^[0-9]{7}$/.test(ibgeCode) || !feat.geometry) {
+			const codareaText = String(codareaRaw ?? '').trim();
+			const ibgeCode = codareaText.padStart(7, '0');
+			// Sem código no registro, o preenchimento com zeros criaria um município "0000000"
+			if (codareaText === '' || !/^[0-9]{7}$/.test(ibgeCode) || !feat.geometry) {
 				continue;
 			}
 			municipalities.push({

@@ -21,7 +21,7 @@ export interface CreateSeriesPersistInput {
 	caseId: string;
 	seriesNumber: number;
 	referenceYear: number;
-	anchorYear: number | null;
+	anchorYears: number[];
 	years: number[];
 	seasonStart: string;
 	seasonEnd: string;
@@ -105,7 +105,7 @@ class SeriesRepository {
 					seriesNumber: input.seriesNumber,
 					status: 'planning',
 					referenceYear: input.referenceYear,
-					anchorYear: input.anchorYear,
+					anchorYears: input.anchorYears,
 					years: input.years,
 					seasonStart: input.seasonStart,
 					seasonEnd: input.seasonEnd,

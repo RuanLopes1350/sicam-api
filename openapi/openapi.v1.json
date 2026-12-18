@@ -10479,6 +10479,60 @@
                                     ],
                                     "format": "date-time"
                                   },
+                                  "isAdjusted": {
+                                    "type": "boolean"
+                                  },
+                                  "originalAreaHa": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "originalGeometry": {
+                                    "type": [
+                                      "object",
+                                      "null"
+                                    ],
+                                    "properties": {
+                                      "type": {
+                                        "type": "string",
+                                        "enum": [
+                                          "Polygon"
+                                        ]
+                                      },
+                                      "coordinates": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "array",
+                                            "minItems": 2,
+                                            "maxItems": 2,
+                                            "items": [
+                                              {
+                                                "type": "number"
+                                              },
+                                              {
+                                                "type": "number"
+                                              }
+                                            ]
+                                          }
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "type",
+                                      "coordinates"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "adjustedAt": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ],
+                                    "format": "date-time"
+                                  },
                                   "createdAt": {
                                     "type": "string",
                                     "format": "date-time"
@@ -10500,6 +10554,10 @@
                                   "dismissalReason",
                                   "reviewedBy",
                                   "reviewedAt",
+                                  "isAdjusted",
+                                  "originalAreaHa",
+                                  "originalGeometry",
+                                  "adjustedAt",
                                   "createdAt"
                                 ],
                                 "additionalProperties": false
@@ -10646,6 +10704,60 @@
                                 ],
                                 "format": "date-time"
                               },
+                              "isAdjusted": {
+                                "type": "boolean"
+                              },
+                              "originalAreaHa": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "originalGeometry": {
+                                "type": [
+                                  "object",
+                                  "null"
+                                ],
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "enum": [
+                                      "Polygon"
+                                    ]
+                                  },
+                                  "coordinates": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "array",
+                                        "minItems": 2,
+                                        "maxItems": 2,
+                                        "items": [
+                                          {
+                                            "type": "number"
+                                          },
+                                          {
+                                            "type": "number"
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "coordinates"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "adjustedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "format": "date-time"
+                              },
                               "createdAt": {
                                 "type": "string",
                                 "format": "date-time"
@@ -10667,6 +10779,10 @@
                               "dismissalReason",
                               "reviewedBy",
                               "reviewedAt",
+                              "isAdjusted",
+                              "originalAreaHa",
+                              "originalGeometry",
+                              "adjustedAt",
                               "createdAt"
                             ],
                             "additionalProperties": false
@@ -11091,6 +11207,60 @@
                           ],
                           "format": "date-time"
                         },
+                        "isAdjusted": {
+                          "type": "boolean"
+                        },
+                        "originalAreaHa": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "originalGeometry": {
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "enum": [
+                                "Polygon"
+                              ]
+                            },
+                            "coordinates": {
+                              "type": "array",
+                              "items": {
+                                "type": "array",
+                                "items": {
+                                  "type": "array",
+                                  "minItems": 2,
+                                  "maxItems": 2,
+                                  "items": [
+                                    {
+                                      "type": "number"
+                                    },
+                                    {
+                                      "type": "number"
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "coordinates"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "adjustedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
                         "createdAt": {
                           "type": "string",
                           "format": "date-time"
@@ -11112,6 +11282,10 @@
                         "dismissalReason",
                         "reviewedBy",
                         "reviewedAt",
+                        "isAdjusted",
+                        "originalAreaHa",
+                        "originalGeometry",
+                        "adjustedAt",
                         "createdAt"
                       ],
                       "additionalProperties": false
@@ -11468,6 +11642,776 @@
             }
           },
           "409": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "type": "string"
+                    },
+                    "correlationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "invalidParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "meta": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "instance",
+                    "correlationId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{runId}/features/{featureId}/geometry": {
+      "put": {
+        "summary": "Ajusta os vértices de um polígono detectado, guardando o original (geomGeoJson null desfaz o ajuste)",
+        "tags": [
+          "Runs"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "geomGeoJson": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "Polygon"
+                        ]
+                      },
+                      "coordinates": {
+                        "type": "array",
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 2,
+                            "items": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "number"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "coordinates"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "geomGeoJson"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "runId",
+            "required": true
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "featureId",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "feature": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "runId": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "featureSequence": {
+                          "type": "integer"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "featureClass": {
+                          "type": "string",
+                          "enum": [
+                            "deforestation",
+                            "degradation",
+                            "regrowth"
+                          ]
+                        },
+                        "areaHa": {
+                          "type": "number"
+                        },
+                        "pixelCount": {
+                          "type": "integer"
+                        },
+                        "meanNdviT0": {
+                          "type": "number"
+                        },
+                        "meanNdviT1": {
+                          "type": "number"
+                        },
+                        "meanDeltaNdvi": {
+                          "type": "number"
+                        },
+                        "centroid": {
+                          "type": "object",
+                          "properties": {
+                            "lat": {
+                              "type": "number"
+                            },
+                            "lon": {
+                              "type": "number"
+                            },
+                            "utmE": {
+                              "type": "number"
+                            },
+                            "utmN": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "lat",
+                            "lon",
+                            "utmE",
+                            "utmN"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "reviewStatus": {
+                          "type": "string",
+                          "enum": [
+                            "auto_detected",
+                            "confirmed",
+                            "dismissed_noise"
+                          ]
+                        },
+                        "dismissalReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reviewedBy": {
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "fullName": {
+                              "type": "string"
+                            },
+                            "registrationCode": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "fullName",
+                            "registrationCode"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "reviewedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "isAdjusted": {
+                          "type": "boolean"
+                        },
+                        "originalAreaHa": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "originalGeometry": {
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "enum": [
+                                "Polygon"
+                              ]
+                            },
+                            "coordinates": {
+                              "type": "array",
+                              "items": {
+                                "type": "array",
+                                "items": {
+                                  "type": "array",
+                                  "minItems": 2,
+                                  "maxItems": 2,
+                                  "items": [
+                                    {
+                                      "type": "number"
+                                    },
+                                    {
+                                      "type": "number"
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "coordinates"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "adjustedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "runId",
+                        "featureSequence",
+                        "label",
+                        "featureClass",
+                        "areaHa",
+                        "pixelCount",
+                        "meanNdviT0",
+                        "meanNdviT1",
+                        "meanDeltaNdvi",
+                        "centroid",
+                        "reviewStatus",
+                        "dismissalReason",
+                        "reviewedBy",
+                        "reviewedAt",
+                        "isAdjusted",
+                        "originalAreaHa",
+                        "originalGeometry",
+                        "adjustedAt",
+                        "createdAt"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "updatedSummary": {
+                      "type": "object",
+                      "properties": {
+                        "validAnalyzedHa": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "cloudMaskedHa": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "deforestationHa": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "degradationHa": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "regrowthHa": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "stableHa": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "cloudObstructionPct": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "visibilityCompromisedWarning": {
+                          "type": "boolean"
+                        },
+                        "activeFeatureCount": {
+                          "type": "integer"
+                        },
+                        "dismissedFeatureCount": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "validAnalyzedHa",
+                        "cloudMaskedHa",
+                        "deforestationHa",
+                        "degradationHa",
+                        "regrowthHa",
+                        "stableHa",
+                        "cloudObstructionPct",
+                        "visibilityCompromisedWarning",
+                        "activeFeatureCount",
+                        "dismissedFeatureCount"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "feature",
+                    "updatedSummary"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "type": "string"
+                    },
+                    "correlationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "invalidParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "meta": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "instance",
+                    "correlationId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "type": "string"
+                    },
+                    "correlationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "invalidParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "meta": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "instance",
+                    "correlationId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "type": "string"
+                    },
+                    "correlationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "invalidParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "meta": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "instance",
+                    "correlationId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "type": "string"
+                    },
+                    "correlationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "invalidParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "meta": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "instance",
+                    "correlationId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "type": "string"
+                    },
+                    "correlationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "invalidParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "meta": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "instance",
+                    "correlationId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "422": {
             "description": "Default Response",
             "content": {
               "application/json": {
@@ -12306,7 +13250,8 @@
                     "type": "string",
                     "enum": [
                       "fixed_years",
-                      "back_to_forest"
+                      "back_to_forest",
+                      "annual_history"
                     ],
                     "default": "fixed_years"
                   },
@@ -12343,13 +13288,15 @@
                     "maximum": 2026,
                     "default": 2016
                   },
-                  "anchorYear": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "minimum": 1985,
-                    "maximum": 2026
+                  "anchorYears": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1985,
+                      "maximum": 2026
+                    },
+                    "maxItems": 2,
+                    "default": []
                   },
                   "season": {
                     "type": "object",
@@ -13472,11 +14419,11 @@
                     "referenceYear": {
                       "type": "integer"
                     },
-                    "anchorYear": {
-                      "type": [
-                        "integer",
-                        "null"
-                      ]
+                    "anchorYears": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
                     },
                     "years": {
                       "type": "array",
@@ -13540,7 +14487,8 @@
                       "type": "string",
                       "enum": [
                         "fixed_years",
-                        "back_to_forest"
+                        "back_to_forest",
+                        "annual_history"
                       ]
                     },
                     "yearsBeforeClearing": {
@@ -13608,6 +14556,54 @@
                             "number",
                             "null"
                           ]
+                        },
+                        "temporal": {
+                          "type": "object",
+                          "properties": {
+                            "startYear": {
+                              "type": "integer"
+                            },
+                            "endYear": {
+                              "type": "integer"
+                            },
+                            "intervals": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "lastForestYear": {
+                                    "type": "integer"
+                                  },
+                                  "firstClearedYear": {
+                                    "type": "integer"
+                                  },
+                                  "areaHa": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "lastForestYear",
+                                  "firstClearedYear",
+                                  "areaHa"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "suppressedHa": {
+                              "type": "number"
+                            },
+                            "regrowthHa": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "startYear",
+                            "endYear",
+                            "intervals",
+                            "suppressedHa",
+                            "regrowthHa"
+                          ],
+                          "additionalProperties": false
                         },
                         "anchor": {
                           "type": [
@@ -13690,6 +14686,88 @@
                             "controlSceneId"
                           ],
                           "additionalProperties": false
+                        },
+                        "historicalAnchors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "year": {
+                                "type": "integer"
+                              },
+                              "sensor": {
+                                "type": "string"
+                              },
+                              "sceneId": {
+                                "type": "string"
+                              },
+                              "acquiredAt": {
+                                "type": "string"
+                              },
+                              "daysFromCutoff": {
+                                "type": "integer"
+                              },
+                              "validPct": {
+                                "type": "number"
+                              },
+                              "forestCoverPct": {
+                                "type": "number"
+                              },
+                              "clearedNowHa": {
+                                "type": "number"
+                              },
+                              "consolidatedHa": {
+                                "type": "number"
+                              },
+                              "afterCutoffHa": {
+                                "type": "number"
+                              },
+                              "ambiguousHa": {
+                                "type": "number"
+                              },
+                              "undeterminedHa": {
+                                "type": "number"
+                              },
+                              "paired": {
+                                "type": "boolean"
+                              },
+                              "controlSceneId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "rgbStorageKey": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "rgbSha256": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "year",
+                              "sensor",
+                              "sceneId",
+                              "acquiredAt",
+                              "daysFromCutoff",
+                              "validPct",
+                              "forestCoverPct",
+                              "clearedNowHa",
+                              "consolidatedHa",
+                              "afterCutoffHa",
+                              "ambiguousHa",
+                              "undeterminedHa",
+                              "paired",
+                              "controlSceneId"
+                            ],
+                            "additionalProperties": false
+                          }
                         }
                       },
                       "required": [
@@ -13983,7 +15061,7 @@
                     "seriesNumber",
                     "status",
                     "referenceYear",
-                    "anchorYear",
+                    "anchorYears",
                     "years",
                     "season",
                     "providers",
@@ -14489,6 +15567,11 @@
                       "contexto"
                     ],
                     "default": "aoi"
+                  },
+                  "mainImage": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,100}$",
+                    "default": "auto"
                   }
                 },
                 "additionalProperties": false
@@ -15022,6 +16105,9 @@
                               "contexto"
                             ]
                           },
+                          "mainImage": {
+                            "type": "string"
+                          },
                           "fileCount": {
                             "type": [
                               "integer",
@@ -15082,6 +16168,7 @@
                           "status",
                           "upscale",
                           "focus",
+                          "mainImage",
                           "fileCount",
                           "pdfSizeBytes",
                           "pdfSha256",
@@ -15241,6 +16328,478 @@
             }
           },
           "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "type": "string"
+                    },
+                    "correlationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "invalidParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "meta": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "instance",
+                    "correlationId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/series/{seriesId}/main-image-options": {
+      "get": {
+        "summary": "Miniaturas CBERS-4A do lote para escolher o fundo do mapa principal da carta",
+        "tags": [
+          "Series"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "seriesId",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "sceneId": {
+                            "type": "string"
+                          },
+                          "acquiredAt": {
+                            "type": "string"
+                          },
+                          "coveragePct": {
+                            "type": "number"
+                          },
+                          "thumbnailDataUri": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "sceneId",
+                          "acquiredAt",
+                          "coveragePct",
+                          "thumbnailDataUri"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "type": "string"
+                    },
+                    "correlationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "invalidParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "meta": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "instance",
+                    "correlationId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "type": "string"
+                    },
+                    "correlationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "invalidParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "meta": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "instance",
+                    "correlationId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "type": "string"
+                    },
+                    "correlationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "invalidParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "meta": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "instance",
+                    "correlationId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "type": "string"
+                    },
+                    "correlationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "invalidParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "meta": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "instance",
+                    "correlationId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "type": "string"
+                    },
+                    "correlationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "invalidParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "meta": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "instance",
+                    "correlationId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
             "description": "Default Response",
             "content": {
               "application/json": {
@@ -15930,6 +17489,74 @@
             }
           },
           "409": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "instance": {
+                      "type": "string"
+                    },
+                    "correlationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "invalidParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "meta": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "instance",
+                    "correlationId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "422": {
             "description": "Default Response",
             "content": {
               "application/json": {
@@ -17274,6 +18901,7 @@
                 "run_completed",
                 "run_failed",
                 "feature_reviewed",
+                "feature_geometry_adjusted",
                 "export_requested",
                 "export_generated",
                 "export_downloaded",
@@ -17395,6 +19023,7 @@
                               "run_completed",
                               "run_failed",
                               "feature_reviewed",
+                              "feature_geometry_adjusted",
                               "export_requested",
                               "export_generated",
                               "export_downloaded",

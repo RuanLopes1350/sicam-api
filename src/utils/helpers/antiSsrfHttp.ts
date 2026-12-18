@@ -17,11 +17,8 @@ export function isPrivateOrReservedIp(ipRaw: string): boolean {
 	const version = isIP(ip);
 
 	if (version === 4) {
-		const parts = ip.split('.').map((n) => Number(n));
-		if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-			return true;
-		}
-		const [a, b, c] = parts as [number, number, number, number];
+		// isIP já garantiu quatro números entre 0 e 255
+		const [a, b, c] = ip.split('.').map(Number) as [number, number, number, number];
 
 		if (a === 0) return true; // 0.0.0.0/8
 		if (a === 10) return true; // 10.0.0.0/8

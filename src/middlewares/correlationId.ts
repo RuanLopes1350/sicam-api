@@ -15,10 +15,10 @@ export const correlationIdPlugin = fp(async (app: FastifyInstance) => {
 	app.decorateRequest('correlationId', '');
 
 	app.addHook('onRequest', async (request, reply) => {
+		// O Node junta cabeçalhos repetidos em um texto só, então o valor é texto ou não existe
 		const incoming = request.headers['x-request-id'];
-		const headerVal = Array.isArray(incoming) ? incoming[0] : incoming;
-		const correlationId =
-			headerVal && UUID_V4_REGEX.test(headerVal.trim()) ? headerVal.trim() : randomUUID();
+		const headerVal = typeof incoming === 'string' ? incoming.trim() : '';
+		const correlationId = UUID_V4_REGEX.test(headerVal) ? headerVal : randomUUID();
 
 		request.correlationId = correlationId;
 		reply.header('X-Request-Id', correlationId);

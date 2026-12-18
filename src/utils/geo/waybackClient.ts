@@ -149,9 +149,7 @@ function formatSrcDateEpoch(raw: unknown): string | null {
 	return d.toISOString().slice(0, 10);
 }
 
-/**
- * Baixa e valida o catálogo histórico global do Esri World Imagery Wayback via whitelist Anti-SSRF.
- */
+// Baixa e valida o catálogo histórico global do Esri World Imagery Wayback via whitelist Anti-SSRF.
 export async function fetchWaybackCatalog(
 	safeFetchOptions?: SafeFetchOptions,
 ): Promise<WaybackCatalogEntry[]> {
@@ -204,7 +202,7 @@ export async function fetchWaybackCatalog(
 		entries.push({
 			releaseNum,
 			itemId,
-			itemTitle: itemTitle || `World Imagery (Wayback ${releaseDate})`,
+			itemTitle,
 			releaseDate,
 			metadataLayerUrl: sanitizeMetadataLayerUrl(item?.metadataLayerUrl),
 			tileUrlTemplate: buildWaybackTileUrlTemplate(releaseNum),
@@ -312,10 +310,8 @@ async function queryReleaseCaptureMetadata(
 	}
 }
 
-/**
- * Descobre apenas as safras históricas que contêm atualizações locais reais no tile da AOI
- * (evitando safras repetidas entre os 199 releases globais) e consulta metadados SRC_DATE2/SRC_RES.
- */
+// Descobre apenas as safras históricas que contêm atualizações locais reais no tile da AOI
+// (evitando safras repetidas entre os 199 releases globais) e consulta metadados SRC_DATE2/SRC_RES.
 export async function discoverLocalWaybackVintages(params: {
 	lon: number;
 	lat: number;
@@ -331,11 +327,9 @@ export async function discoverLocalWaybackVintages(params: {
 	}
 
 	const byNum = new Map<number, WaybackCatalogEntry>();
-	const idxByNum = new Map<number, number>();
-	catalog.forEach((entry, i) => {
+	for (const entry of catalog) {
 		byNum.set(entry.releaseNum, entry);
-		idxByNum.set(entry.releaseNum, i);
-	});
+	}
 
 	let bestZoom = 17;
 	let firstTm: ArcGisTileMapResponse | null = null;
@@ -399,8 +393,8 @@ export async function discoverLocalWaybackVintages(params: {
 			discovered.push(resolved);
 		}
 
-		const selIdx = idxByNum.get(resolved.releaseNum);
-		idx = Math.max(idx + 1, (selIdx !== undefined ? selIdx : idx) + 1);
+		// Pula direto para a safra escolhida pelo servidor, mas sempre avança pelo menos uma posição
+		idx = Math.max(idx + 1, catalog.indexOf(resolved) + 1);
 	}
 
 	const metaList = await runWithConcurrency(discovered, 6, (entry) =>
@@ -408,7 +402,7 @@ export async function discoverLocalWaybackVintages(params: {
 	);
 
 	const vintages: WaybackVintageItem[] = discovered.map((entry, i) => {
-		const meta = metaList[i] ?? { captureDate: null, resolutionM: null, providerLabel: null };
+		const meta = metaList[i]!;
 		return {
 			releaseNum: entry.releaseNum,
 			itemId: entry.itemId,
@@ -443,9 +437,7 @@ export async function discoverLocalWaybackVintages(params: {
 	return result;
 }
 
-/**
- * Seleciona automaticamente o melhor par histórico (T0 < T1) alinhado às datas da análise Sentinel-2.
- */
+// Seleciona automaticamente o melhor par histórico (T0 < T1) alinhado às datas da análise Sentinel-2.
 export function selectBestWaybackPair(
 	vintages: readonly WaybackVintageItem[],
 	t0Date: Date,

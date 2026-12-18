@@ -15,16 +15,9 @@ import {
 	ListCasesQuerySchema,
 	UpdateCaseBodySchema,
 } from '../utils/validation/caseValidation.js';
+import { findRingProblem, isInsideBrazil } from '../utils/validation/geometryValidation.js';
 import { maskDocument, normalizeCpfCnpj } from '../utils/validation/documentValidation.js';
 import auditService from './auditService.js';
-
-// Bounding box de sanidade do território nacional brasileiro (incluindo ilhas oceânicas e extremos)
-const BRAZIL_BOUNDS = {
-	minLon: -74.5,
-	maxLon: -28.0,
-	minLat: -34.0,
-	maxLat: 5.5,
-} as const;
 
 function validateAoiPolygonStructure(aoi: AoiPolygonGeoJson): void {
 	// 1. Proíbe polígonos vazios ou com anéis internos (buracos) - OpenAPI Seção 3 (Módulo 4)
@@ -102,12 +95,7 @@ function validateAoiPolygonStructure(aoi: AoiPolygonGeoJson): void {
 
 	for (let i = 0; i < ring.length; i++) {
 		const [lon, lat] = ring[i]!;
-		if (
-			lon < BRAZIL_BOUNDS.minLon ||
-			lon > BRAZIL_BOUNDS.maxLon ||
-			lat < BRAZIL_BOUNDS.minLat ||
-			lat > BRAZIL_BOUNDS.maxLat
-		) {
+		if (!isInsideBrazil([lon, lat])) {
 			throw new DomainError(
 				'ERR_INVALID_GEOMETRY',
 				'As coordenadas da AOI estão fora dos limites geográficos do território brasileiro (SIRGAS 2000).',
@@ -135,15 +123,6 @@ function annotationError(field: string, reason: string, message: string): Domain
 	});
 }
 
-function isInsideBrazil([lon, lat]: [number, number]): boolean {
-	return (
-		lon >= BRAZIL_BOUNDS.minLon &&
-		lon <= BRAZIL_BOUNDS.maxLon &&
-		lat >= BRAZIL_BOUNDS.minLat &&
-		lat <= BRAZIL_BOUNDS.maxLat
-	);
-}
-
 function validateDamageStructure(damage: DamageGeoJson): void {
 	const field = 'damageGeoJson.coordinates';
 	const parts = damage.coordinates;
@@ -161,13 +140,12 @@ function validateDamageStructure(damage: DamageGeoJson): void {
 			throw annotationError(partField, 'HOLES_NOT_ALLOWED', 'Cada polígono de dano deve ter um único anel, sem buracos.');
 		}
 		const ring = rings[0]!;
-		const first = ring[0];
-		const last = ring[ring.length - 1];
-		if (ring.length < 4 || first![0] !== last![0] || first![1] !== last![1]) {
-			throw annotationError(partField, 'RING_NOT_CLOSED', 'Cada polígono de dano precisa de ao menos 3 vértices e do anel fechado.');
+		const problem = findRingProblem(ring);
+		if (problem === 'RING_NOT_CLOSED') {
+			throw annotationError(partField, problem, 'Cada polígono de dano precisa de ao menos 3 vértices e do anel fechado.');
 		}
-		if (!ring.every(isInsideBrazil)) {
-			throw annotationError(partField, 'OUTSIDE_BRAZIL_BOUNDS', 'Coordenadas do dano fora do território brasileiro (SIRGAS 2000).');
+		if (problem === 'OUTSIDE_BRAZIL_BOUNDS') {
+			throw annotationError(partField, problem, 'Coordenadas do dano fora do território brasileiro (SIRGAS 2000).');
 		}
 		vertices += ring.length - 1;
 	}

@@ -1,0 +1,204 @@
+// Imagens avulsas de alta resolução do pacote da série, uma por ano, todas na mesma moldura.
+// Ordem de preferência: CBERS-4A de 2 m (INPE); quando não houver, Esri Wayback.
+import sharp from 'sharp';
+import { logger } from '../config/loggerConfig.js';
+import { CBERS_SOURCE_LABEL } from '../utils/geo/cbersClient.js';
+import { buildWorldFile, renderAoiMaskScenePng, type SceneFrame } from '../utils/geo/cartography/seriesImages.js';
+import { composeWaybackUtmFramePng } from '../utils/geo/cartography/waybackPlateComposer.js';
+import { discoverLocalWaybackVintages, type WaybackVintageItem } from '../utils/geo/waybackClient.js';
+import cbersImageService, { buildCbersFrameRequest, type CbersImageService } from './cbersImageService.js';
+
+// Lado maior de até 4096 px (~0,6 m/px numa moldura de 2,5 km)
+const MAX_SIDE_PX = 4096;
+// Só aceita uma imagem Wayback a até 400 dias da cena usada na análise
+const MAX_GAP_DAYS = 400;
+const DAY_MS = 86_400_000;
+
+export interface PackageFile {
+	path: string;
+	buffer: Buffer;
+	mimeType: string;
+}
+
+export interface HighResResult {
+	files: PackageFile[];
+	items: Array<Record<string, unknown>>;
+	notes: string[];
+}
+
+export interface HighResInput {
+	years: number[];
+	// Data da cena usada na análise em cada ano (aaaa-mm-dd)
+	dateOfYear: (year: number) => string;
+	frame: SceneFrame;
+	utmSrid: number;
+	aoiRings: ReadonlyArray<ReadonlyArray<[number, number]>>;
+	aoiCenterLonLat: [number, number];
+	useWayback: boolean;
+}
+
+export interface HighResDependencies {
+	cbers: CbersImageService;
+	discoverWayback: typeof discoverLocalWaybackVintages;
+	composeWayback: typeof composeWaybackUtmFramePng;
+}
+
+const DEFAULT_DEPENDENCIES: HighResDependencies = {
+	cbers: cbersImageService,
+	discoverWayback: discoverLocalWaybackVintages,
+	composeWayback: composeWaybackUtmFramePng,
+};
+
+// JPEG q92: fotografia de satélite em PNG passaria de 25 MB por ano sem ganho de nitidez
+function toJpeg(png: Buffer): Promise<Buffer> {
+	return sharp(png).jpeg({ quality: 92, mozjpeg: true, chromaSubsampling: '4:4:4' }).toBuffer();
+}
+
+// Imagem, imagem com a máscara da AOI e os arquivos de georreferenciamento (.jgw) das duas
+async function buildYearFiles(year: number, png: Buffer, frame: SceneFrame, aoiRings: HighResInput['aoiRings']) {
+	const base = `anos/${year}/${year}_alta_resolucao`;
+	const worldFile = Buffer.from(buildWorldFile(frame));
+	const masked = await renderAoiMaskScenePng(png, aoiRings, frame);
+
+	const files: PackageFile[] = [
+		{ path: `${base}.jpg`, buffer: await toJpeg(png), mimeType: 'image/jpeg' },
+		{ path: `${base}.jgw`, buffer: worldFile, mimeType: 'text/plain' },
+		{ path: `${base}_mascara_aoi.jpg`, buffer: await toJpeg(masked), mimeType: 'image/jpeg' },
+		{ path: `${base}_mascara_aoi.jgw`, buffer: worldFile, mimeType: 'text/plain' },
+	];
+	return { mainFile: `${base}.jpg`, files };
+}
+
+async function addFromCbers(year: number, input: HighResInput, deps: HighResDependencies, result: HighResResult): Promise<boolean> {
+	const request = buildCbersFrameRequest(input.utmSrid, input.frame.bboxUtm);
+	const image = await deps.cbers.findImage({ choice: 'auto', request, targetDate: input.dateOfYear(year) });
+	if (!image) {
+		return false;
+	}
+
+	const frame = { ...input.frame, widthPx: image.widthPx, heightPx: image.heightPx };
+	const { mainFile, files } = await buildYearFiles(year, image.png, frame, input.aoiRings);
+	result.files.push(...files);
+	result.items.push({
+		year,
+		file: mainFile,
+		source: CBERS_SOURCE_LABEL,
+		sceneId: image.sceneId,
+		acquiredAt: image.acquiredAt,
+		widthPx: image.widthPx,
+		heightPx: image.heightPx,
+	});
+	return true;
+}
+
+function vintageTime(vintage: WaybackVintageItem): number {
+	const effective = Date.parse(vintage.effectiveDate);
+	return Number.isFinite(effective) ? effective : Date.parse(vintage.releaseDate);
+}
+
+function closestVintage(vintages: readonly WaybackVintageItem[], targetMs: number) {
+	let best: WaybackVintageItem | null = null;
+	let gapMs = Number.POSITIVE_INFINITY;
+	for (const vintage of vintages) {
+		const gap = Math.abs(vintageTime(vintage) - targetMs);
+		if (gap < gapMs) {
+			best = vintage;
+			gapMs = gap;
+		}
+	}
+	return best && gapMs <= MAX_GAP_DAYS * DAY_MS ? { vintage: best, gapMs } : null;
+}
+
+async function addFromWayback(
+	year: number,
+	vintages: readonly WaybackVintageItem[],
+	input: HighResInput,
+	deps: HighResDependencies,
+	result: HighResResult,
+): Promise<void> {
+	const match = closestVintage(vintages, Date.parse(input.dateOfYear(year)));
+	if (!match) {
+		result.notes.push(`${year}: sem imagem de alta resolução com data próxima (menos de ${MAX_GAP_DAYS} dias).`);
+		return;
+	}
+
+	const [west, south, east, north] = input.frame.bboxUtm;
+	const longSideM = Math.max(east - west, north - south);
+	const pixelSizeM = Math.max(0.3, longSideM / MAX_SIDE_PX);
+	const widthPx = Math.max(64, Math.round((east - west) / pixelSizeM));
+	const heightPx = Math.max(64, Math.round((north - south) / pixelSizeM));
+
+	// Se o zoom 18 não vier completo, tenta o 17
+	let composed: { buffer: Buffer; zoom: number } | null = null;
+	for (const zoom of [18, 17]) {
+		try {
+			composed = await deps.composeWayback({
+				releaseNum: match.vintage.releaseNum,
+				maxZoom: zoom,
+				maxTiles: 900,
+				utmSrid: input.utmSrid,
+				mapBboxUtm: input.frame.bboxUtm,
+				targetWidthPx: widthPx,
+				targetHeightPx: heightPx,
+			});
+			break;
+		} catch (error) {
+			logger.warn({ err: error, year, zoom }, 'Falha ao baixar tiles do Wayback.');
+		}
+	}
+	if (!composed) {
+		result.notes.push(`${year}: falha ao baixar os tiles de alta resolução.`);
+		return;
+	}
+
+	const frame = { ...input.frame, widthPx, heightPx, upscale: 4 };
+	const { mainFile, files } = await buildYearFiles(year, composed.buffer, frame, input.aoiRings);
+	result.files.push(...files);
+	result.items.push({
+		year,
+		file: mainFile,
+		source: 'Esri Wayback (World Imagery)',
+		widthPx,
+		heightPx,
+		pixelSizeM: Number(pixelSizeM.toFixed(3)),
+		tileZoom: composed.zoom,
+		wayback: {
+			releaseNum: match.vintage.releaseNum,
+			captureDate: match.vintage.captureDate,
+			effectiveDate: match.vintage.effectiveDate,
+			sourceResolutionM: match.vintage.resolutionM,
+			provider: match.vintage.providerLabel,
+		},
+		gapDaysToSentinel: Math.round(match.gapMs / DAY_MS),
+	});
+}
+
+export async function buildHighResImages(
+	input: HighResInput,
+	deps: HighResDependencies = DEFAULT_DEPENDENCIES,
+): Promise<HighResResult> {
+	const result: HighResResult = { files: [], items: [], notes: [] };
+	// O catálogo do Wayback só é consultado se algum ano ficar sem CBERS
+	let vintages: readonly WaybackVintageItem[] | null = null;
+
+	for (const year of input.years) {
+		if (await addFromCbers(year, input, deps, result)) {
+			continue;
+		}
+		if (!input.useWayback) {
+			continue;
+		}
+		try {
+			if (!vintages) {
+				const [lon, lat] = input.aoiCenterLonLat;
+				vintages = (await deps.discoverWayback({ lon, lat })).vintages;
+			}
+			await addFromWayback(year, vintages, input, deps, result);
+		} catch (error) {
+			result.notes.push('Imagens de alta resolução indisponíveis (catálogo Wayback fora do ar).');
+			logger.warn({ err: error }, 'Alta resolução Wayback indisponível na exportação da série.');
+			break;
+		}
+	}
+	return result;
+}

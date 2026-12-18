@@ -4,6 +4,9 @@ export const PX_PER_MM_300_DPI = 300 / 25.4;
 
 // Sentinel-2 (10 m/pixel): piso de 1:25.000 garante >= ~63,5 DPI nativos no papel sem quadriculado/borrão em AOIs pequenas
 export const MIN_SENTINEL2_SCALE_DENOMINATOR = 25_000;
+// Séries: as folhas por ano usam a menor escala que ainda caiba o lote, com piso de 1:10.000.
+// O piso é menor que o da carta avulsa porque o mapa principal usa imagem de 2 m (CBERS-4A) quando existe.
+export const MIN_SERIES_SCALE_DENOMINATOR = 10_000;
 // Imagery Wayback (~0,3m - 1m/pixel): permite escala de detalhe 1:2.500 sem perda de nitidez
 export const MIN_HIRES_SCALE_DENOMINATOR = 2_500;
 
@@ -176,7 +179,7 @@ export function utmToPanelMm(
 	northing: number,
 	frame: LockedCartographicFrame,
 ): [number, number] {
-	const [eMapMin, nMapMin, , nMapMax] = frame.mapBboxUtm;
+	const [eMapMin, , , nMapMax] = frame.mapBboxUtm;
 	const { gridGutterMm, mapInnerWidthMm, mapInnerHeightMm } = frame.layout;
 	const x = gridGutterMm + ((easting - eMapMin) / frame.mapWidthM) * mapInnerWidthMm;
 	const y = gridGutterMm + ((nMapMax - northing) / frame.mapHeightM) * mapInnerHeightMm;

@@ -5,11 +5,11 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { closeDb } from '../src/config/dbConfig.js';
-import { runMigrations } from '../src/config/db/migrate.js';
+import { runMigrations } from '../src/config/db/runMigrations.js';
 import { env } from '../src/config/env.js';
 import { closeRedis } from '../src/config/redisConfig.js';
 import { closeS3, ensurePrivateBucket } from '../src/config/s3Config.js';
-import { runSeed } from '../src/seeds/index.js';
+import { runSeed } from '../src/seeds/seedOperators.js';
 import runService from '../src/service/runService.js';
 import {
 	closeCartographyBrowser,

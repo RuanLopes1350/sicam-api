@@ -35,6 +35,7 @@ export const exportRoutes: FastifyPluginAsyncZod = async (app) => {
 					403: ProblemDetailsSchema,
 					404: ProblemDetailsSchema,
 					409: ProblemDetailsSchema,
+					422: ProblemDetailsSchema,
 					429: ProblemDetailsSchema,
 				},
 			},

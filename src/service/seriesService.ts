@@ -18,7 +18,13 @@ import {
 	SeriesIdParamsSchema,
 } from '../utils/validation/seriesValidation.js';
 import { storageRepository } from '../repository/storageRepository.js';
+import type { SeriesPlanSummary } from '../config/db/schema/series.js';
+import { buildAnnualSummary } from './annualHistoryPlan.js';
+import type { YearMask } from '../utils/geo/core/temporalRule.js';
+import { MIN_SERIES_YEAR } from '../utils/validation/seriesValidation.js';
+import { anchorFailureNote, historicalAnchorNote, legalAnchorNote } from './anchorNotes.js';
 import { type AnchorMeasurer, measureAnchor } from './anchorService.js';
+import { LEGAL_ANCHOR_YEAR } from '../utils/geo/core/anchorClassification.js';
 import { measureForestCover, type ForestCoverMeasurer } from './forestCoverService.js';
 import { clearedAreaPixels, forestInClearedPixels } from '../utils/geo/core/forestCover.js';
 import {
@@ -136,6 +142,26 @@ const num = (v: string | number | null | undefined): number | null =>
 
 // ---------- Service ----------
 
+// Anos que a série vai cobrir, conforme a estratégia pedida
+function resolveSeriesYears(
+	body: { strategy: string; years?: number[]; referenceYear?: number },
+	currentYear: number,
+): { years: number[]; referenceYear: number } {
+	const referenceYear = body.referenceYear ?? currentYear;
+
+	if (body.strategy === 'back_to_forest') {
+		// os anos são decididos durante o planejamento
+		return { years: [], referenceYear };
+	}
+	if (body.strategy === 'annual_history') {
+		const years: number[] = [];
+		for (let year = MIN_SERIES_YEAR; year <= referenceYear; year++) years.push(year);
+		return { years, referenceYear };
+	}
+	const years = [...body.years!].sort((a, b) => a - b);
+	return { years, referenceYear: years[years.length - 1]! };
+}
+
 export class SeriesService {
 	private forestMeasurer: ForestCoverMeasurer = measureForestCover;
 	private anchorMeasurer: AnchorMeasurer = measureAnchor;
@@ -167,10 +193,8 @@ export class SeriesService {
 			throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Caso de análise não encontrado.');
 		}
 
-		const isAdaptive = body.strategy === 'back_to_forest';
-		const years = isAdaptive ? [] : [...body.years!].sort((a, b) => a - b);
 		const currentYear = new Date().getUTCFullYear();
-		const referenceYear = isAdaptive ? (body.referenceYear ?? currentYear) : years[years.length - 1]!;
+		const { years, referenceYear } = resolveSeriesYears(body, currentYear);
 
 		const created = await withTransaction(async (tx) => {
 			await seriesRepository.lockUserAndCase(actor.id, caseId, tx);
@@ -189,7 +213,7 @@ export class SeriesService {
 					caseId,
 					seriesNumber,
 					referenceYear,
-					anchorYear: body.anchorYear ?? null,
+					anchorYears: [...body.anchorYears].sort((a, b) => a - b),
 					years,
 					seasonStart: body.season.start,
 					seasonEnd: body.season.end,
@@ -523,66 +547,129 @@ export class SeriesService {
 				if (decision.done) break;
 			}
 		}
-		if (!decision.done) {
-			decision = decideBackToForest(observations, clearedPixels, rule, true);
-		}
-		if (!decision.done) throw new DomainError('ERR_INTERNAL_SERVER_ERROR', 'Regra de planejamento não concluiu.');
+		// Com "esgotado" = true a regra sempre conclui; o cast só informa isso ao TypeScript
+		const finalDecision = (
+			decision.done ? decision : decideBackToForest(observations, clearedPixels, rule, true)
+		) as Extract<BackToForestDecision, { done: true }>;
 
-		decision.summary.notes.push(...anomalyNotes);
-		decision.summary.clearedAreaPct =
+		finalDecision.summary.notes.push(...anomalyNotes);
+		finalDecision.summary.clearedAreaPct =
 			observations[0] && referenceMask
 				? Number(((clearedPixels / Math.max(1, countValid(referenceMask))) * 100).toFixed(2))
 				: null;
 
-		// Âncora legal (ex.: Landsat de jul/2008): separa a área hoje sem mata em consolidada × posterior ao marco.
-		// Falha na âncora não derruba a série: o plano segue com um aviso.
-		if (series.anchorYear && referenceMask && clearedPixels > 0) {
-			try {
-				const { rgbPng, ...anchor } = await this.anchorMeasurer({
-					aoiGeoJson: caseEnvelope.aoiGeoJson,
-					utmSrid: caseEnvelope.utmSrid,
-					bbox: caseEnvelope.bbox,
-					anchorYear: series.anchorYear,
-					referenceMask,
-					referenceDate,
-					algorithmParams: series.algorithmParams,
-				});
-				if (rgbPng) {
-					try {
-						const stored = await storageRepository.putPrivateObject({
-							key: `cases/${series.caseId}/series/${series.id}/anchor_${anchor.year}_rgb.png`,
-							body: rgbPng,
-							contentType: 'image/png',
-							metadata: { caseId: series.caseId, seriesId: series.id, artifact: 'anchor-rgb' },
-						});
-						anchor.rgbStorageKey = stored.key;
-						anchor.rgbSha256 = stored.sha256;
-					} catch (err) {
-						logger.warn({ err, seriesId: series.id }, 'Miniatura da âncora não pôde ser guardada.');
-					}
-				}
-				decision.summary.anchor = anchor;
-				decision.summary.notes.push(
-					`Âncora ${anchor.year} (${anchor.sensor}, ${anchor.acquiredAt}, ${Math.abs(anchor.daysFromCutoff)} dia(s) ${anchor.daysFromCutoff >= 0 ? 'depois' : 'antes'} de 22/07${anchor.paired ? '; comparação Landsat × Landsat' : '; sem Landsat de controle, comparação Landsat × Sentinel-2 (sujeita a viés de sensor)'}): dos ${anchor.clearedNowHa} ha hoje sem mata, ${anchor.consolidatedHa} ha já estavam sem mata e ${anchor.afterCutoffHa} ha tinham mata em ${anchor.year} (desmatados depois)${anchor.ambiguousHa > 0 ? `; ${anchor.ambiguousHa} ha ambíguos (discordância entre sensores)` : ''}${anchor.undeterminedHa > 0 ? `; ${anchor.undeterminedHa} ha indeterminados` : ''}.`,
-				);
-			} catch (err) {
-				logger.warn({ err, seriesId: series.id }, 'Âncora legal indisponível; série segue sem ela.');
-				decision.summary.anchor = null;
-				decision.summary.notes.push(
-					`Âncora ${series.anchorYear} indisponível: ${err instanceof Error ? err.message : 'erro desconhecido'}`.slice(0, 300),
-				);
-			}
+		// Âncoras (Landsat): 2008 separa a área hoje sem mata em consolidada × posterior ao marco legal;
+		// os demais anos entram só como imagem de referência.
+		if (series.anchorYears.length > 0 && referenceMask && clearedPixels > 0) {
+			await this.addAnchors(series, finalDecision.summary, {
+				aoiGeoJson: caseEnvelope.aoiGeoJson,
+				utmSrid: caseEnvelope.utmSrid,
+				bbox: caseEnvelope.bbox,
+				referenceMask,
+				referenceDate,
+				algorithmParams: series.algorithmParams,
+			});
 		}
 
-		await seriesRepository.setEpochRoles(decision.roles);
+		await seriesRepository.setEpochRoles(finalDecision.roles);
 		await seriesRepository.savePlanOutcome(series.id, {
-			years: decision.years,
-			referenceYear: decision.summary.referenceYear ?? series.referenceYear,
-			summary: decision.summary,
+			years: finalDecision.years,
+			referenceYear: finalDecision.summary.referenceYear ?? series.referenceYear,
+			summary: finalDecision.summary,
 		});
 		// Épocas medidas além da janela escolhida permanecem registradas (trilha), mas não geram comparações
-		series.years = decision.years;
-		series.referenceYear = decision.summary.referenceYear ?? series.referenceYear;
+		series.years = finalDecision.years;
+		series.referenceYear = finalDecision.summary.referenceYear ?? series.referenceYear;
+	}
+
+	// Mede cada ano pedido e grava o resultado no resumo do plano.
+	// Falha em uma âncora não derruba a série: o plano segue com um aviso.
+	private async addAnchors(
+		series: { id: string; caseId: string; anchorYears: number[] },
+		summary: SeriesPlanSummary,
+		request: Omit<Parameters<AnchorMeasurer>[0], 'anchorYear'>,
+	): Promise<void> {
+		for (const year of series.anchorYears) {
+			const isLegal = year === LEGAL_ANCHOR_YEAR;
+			try {
+				const { rgbPng, ...anchor } = await this.anchorMeasurer({ ...request, anchorYear: year });
+				const stored = await this.storeAnchorImage(series, year, rgbPng);
+				const complete = { ...anchor, ...stored };
+
+				if (isLegal) {
+					summary.anchor = complete;
+					summary.notes.push(legalAnchorNote(complete));
+				} else {
+					summary.historicalAnchors = [...(summary.historicalAnchors ?? []), complete];
+					summary.notes.push(historicalAnchorNote(complete));
+				}
+			} catch (error) {
+				logger.warn({ err: error, seriesId: series.id, year }, 'Âncora indisponível; série segue sem ela.');
+				if (isLegal) {
+					summary.anchor = null;
+				}
+				summary.notes.push(anchorFailureNote(year, isLegal, error));
+			}
+		}
+	}
+
+	// A miniatura vai para o storage privado; se falhar, a âncora continua valendo sem imagem
+	private async storeAnchorImage(series: { id: string; caseId: string }, year: number, rgbPng: Buffer | undefined) {
+		if (!rgbPng) {
+			return {};
+		}
+		try {
+			const stored = await storageRepository.putPrivateObject({
+				key: `cases/${series.caseId}/series/${series.id}/anchor_${year}_rgb.png`,
+				body: rgbPng,
+				contentType: 'image/png',
+				metadata: { caseId: series.caseId, seriesId: series.id, artifact: 'anchor-rgb' },
+			});
+			return { rgbStorageKey: stored.key, rgbSha256: stored.sha256 };
+		} catch (error) {
+			logger.warn({ err: error, seriesId: series.id }, 'Miniatura da âncora não pôde ser guardada.');
+			return {};
+		}
+	}
+
+	// Mede a mata de cada ano com cena, aplica a regra temporal e grava o resumo do plano
+	private async planAnnualHistory(
+		series: NonNullable<Awaited<ReturnType<typeof seriesRepository.findSeriesForPlanning>>>,
+		caseEnvelope: NonNullable<Awaited<ReturnType<typeof caseRepository.findSpatialEnvelopeById>>>,
+		epochs: Awaited<ReturnType<typeof seriesRepository.findEpochs>>,
+	): Promise<void> {
+		const yearMasks: YearMask[] = [];
+		await mapWithConcurrency(epochs, EPOCH_SELECTION_CONCURRENCY, async (epoch) => {
+			const measured = await this.forestMeasurer({
+				aoiGeoJson: caseEnvelope.aoiGeoJson,
+				utmSrid: caseEnvelope.utmSrid,
+				provider: epoch.provider!,
+				sceneMetadata: epoch.sceneMetadata as unknown as StoredRunStacMetadata,
+				algorithmParams: series.algorithmParams,
+			});
+			await seriesRepository.setEpochForestCover(epoch.id, measured.forestCoverPct, measured.validPct, null);
+			yearMasks.push({ year: epoch.year, mask: measured.forestMask });
+		});
+
+		const summary = buildAnnualSummary(yearMasks);
+		const latestEpoch = epochs[epochs.length - 1]!;
+		const latestMask = yearMasks.find((item) => item.year === latestEpoch.year)!.mask;
+		if (series.anchorYears.length > 0 && clearedAreaPixels(latestMask) > 0) {
+			await this.addAnchors(series, summary, {
+				aoiGeoJson: caseEnvelope.aoiGeoJson,
+				utmSrid: caseEnvelope.utmSrid,
+				bbox: caseEnvelope.bbox,
+				referenceMask: latestMask,
+				referenceDate: latestEpoch.acquiredAt ? latestEpoch.acquiredAt.toISOString() : null,
+				algorithmParams: series.algorithmParams,
+			});
+		}
+
+		await seriesRepository.savePlanOutcome(series.id, {
+			years: series.years,
+			referenceYear: series.referenceYear,
+			summary,
+		});
 	}
 
 	// Executado pelo worker `series-planning`. Idempotente: pode ser retentado sem duplicar runs.
@@ -649,6 +736,10 @@ export class SeriesService {
 				metadata: { caseId: series.caseId, outcome: 'insufficient_epochs', selectedYears: selected.map((e) => e.year) },
 			});
 			return;
+		}
+
+		if (series.strategy === 'annual_history') {
+			await this.planAnnualHistory(series, caseEnvelope, selected);
 		}
 
 		const byId = new Map(selected.map((e) => [e.id, e]));
@@ -758,7 +849,7 @@ export class SeriesService {
 			seriesNumber: s.seriesNumber,
 			status: s.status,
 			referenceYear: s.referenceYear,
-			anchorYear: s.anchorYear,
+			anchorYears: s.anchorYears,
 			years: s.years,
 			season: { start: s.seasonStart, end: s.seasonEnd },
 			providers: s.providers,

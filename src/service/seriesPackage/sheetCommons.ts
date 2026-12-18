@@ -1,0 +1,85 @@
+// Passo 4a: dados que todas as pranchas repetem (cabeçalho, rodapé, vértices, responsável, marca).
+import type { SeriesAnchorSummary } from '../../config/db/schema/series.js';
+import brandingService from '../brandingService.js';
+import { renderIbgeInsetMapSvg } from '../../utils/geo/cartography/insetMapSvg.js';
+import { listPerimeterVertices, listPlateVertices } from '../../utils/geo/cartography/plateAnnex.js';
+import type { LockedCartographicFrame } from '../../utils/geo/cartography/scaleAndLayout.js';
+import type { SheetCommon } from '../../utils/geo/cartography/seriesPlates.js';
+import { landsatImageryLabel, listAnchors, sha256 } from '../seriesPackageFormat.js';
+import type { LoadedSeries } from './packageTypes.js';
+
+// Impressão digital do pacote: série, execuções e rasters usados. Muda se qualquer entrada mudar.
+export function computeFingerprint(data: LoadedSeries): string {
+	return sha256(
+		JSON.stringify({
+			seriesId: data.seriesId,
+			runs: data.comparisons.map((comparison) => comparison.run.runId),
+			rasters: data.years.map((year) => sha256(data.rasterByYear.get(year)!)),
+		}),
+	);
+}
+
+// Ex.: "Sentinel-2 L2A (2021-2025); Landsat (2008)"
+function buildImageryLine(data: LoadedSeries, anchors: readonly SeriesAnchorSummary[]): string {
+	const sensorYears = data.epochs.filter((epoch) => epoch.status === 'selected' && epoch.acquiredAt).map((epoch) => epoch.year);
+	const range = sensorYears.length ? `(${Math.min(...sensorYears)}-${Math.max(...sensorYears)})` : '';
+	return `Sentinel-2 L2A ${range}${landsatImageryLabel(anchors)}`;
+}
+
+export interface SheetCommonOptions {
+	data: LoadedSeries;
+	lockedFrame: LockedCartographicFrame;
+	fingerprint: string;
+	issuer: { fullName: string; registrationCode: string };
+	emittedAt: Date;
+}
+
+// O mapa do estado (encarte) tem tamanho diferente em cada tipo de prancha; o resto é igual.
+// Por isso devolve uma função: dado o tamanho do encarte, entrega os dados comuns completos.
+export async function buildSheetCommons(options: SheetCommonOptions): Promise<(insetWidthMm: number, insetHeightMm: number) => SheetCommon> {
+	const { data, lockedFrame, fingerprint, issuer, emittedAt } = options;
+	const { first, series } = data;
+	const brand = await brandingService.loadBrandInfo();
+	const damage = first.damage
+		? {
+				areaHa: first.damage.areaHa,
+				centroidLonLat: first.damage.centroidLonLat,
+				vertices: listPlateVertices(first).filter((vertex) => vertex.label.startsWith('D')),
+			}
+		: null;
+	const sharedFields = {
+		protocolCode: first.protocolCode,
+		seriesNumber: series.seriesNumber,
+		title: first.title,
+		municipality: first.primaryMunicipalityName,
+		uf: first.stateUf,
+		utmSrid: first.utmSrid,
+		aoiAreaHa: first.aoiAreaHa,
+		aoiCenterLonLat: first.aoiCenterLonLat,
+		frame: lockedFrame,
+		issuerLine: `${issuer.fullName} (${issuer.registrationCode})`,
+		emittedAtLabel: emittedAt.toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
+		fingerprintShort: `#${fingerprint.slice(0, 12)}`,
+		damage,
+		referencePoint: first.referencePoint?.lonLat ?? null,
+		aoiVertices: listPerimeterVertices(first.aoiGeoJson, first.utmSrid),
+		imageryLine: buildImageryLine(data, listAnchors(series.planSummary)),
+		// Identificação do responsável: normalmente em branco, ainda sem acesso ao cadastro da SEDAM
+		responsible: first.responsible,
+		brand,
+	};
+	return (insetWidthMm, insetHeightMm) => ({
+		...sharedFields,
+		insetSvg: renderIbgeInsetMapSvg({
+			widthMm: insetWidthMm,
+			heightMm: insetHeightMm,
+			stateUf: first.stateUf,
+			stateName: first.ibgeInset.stateName,
+			stateGeom: first.ibgeInset.stateGeom,
+			municipalities: first.ibgeInset.municipalities,
+			primaryMunicipalityIbge: first.primaryMunicipalityIbge,
+			primaryMunicipalityName: first.primaryMunicipalityName,
+			aoiCenterLonLat: first.aoiCenterLonLat,
+		}),
+	});
+}

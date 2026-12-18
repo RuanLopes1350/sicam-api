@@ -213,8 +213,8 @@ export function groupItemsIntoPassCandidates(items: ReadonlyArray<NormalizedStac
 
 	for (const [candidateKey, tileMap] of byPassKey.entries()) {
 		const tiles = Array.from(tileMap.values()).sort((a, b) => a.id.localeCompare(b.id));
-		const first = tiles[0];
-		if (!first) continue;
+		// Cada passagem só existe se teve ao menos um tile, então sempre há um primeiro
+		const first = tiles[0]!;
 		groups.push({
 			candidateKey,
 			provider: first.provider,

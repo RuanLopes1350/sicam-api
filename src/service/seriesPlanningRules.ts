@@ -44,13 +44,6 @@ export function gainTolerancePx(clearedPixels: number, rule: BackToForestRule): 
 	return Math.max(MIN_GAIN_PIXELS, Math.ceil((clearedPixels * rule.minGainPct) / 100));
 }
 
-// Depois de achar ganho de mata, quantos anos consecutivos sem novo ganho confirmam que a mata já estava lá.
-// (Antes do primeiro ganho a busca continua até o piso: a janela do desmate pode ter vários anos sem mata.)
-// 3 anos toleram um ano anômalo (fumaça/haze) logo antes da mata sem encerrar a busca.
-export function patienceYears(rule: BackToForestRule): number {
-	return Math.max(3, rule.yearsBeforeClearing + 1);
-}
-
 // Regra de negócio (Fase 2, v2 - por pixel).
 //
 //  C = pixels que NÃO são mata no ano de referência (área "desmatada/sem mata" hoje).
@@ -89,7 +82,6 @@ export function decideBackToForest(
 
 	const reference = usable[0]!;
 	const tol = gainTolerancePx(clearedPixels, rule);
-	const patience = patienceYears(rule);
 	const notes: string[] = [];
 
 	const finish = (
@@ -109,7 +101,8 @@ export function decideBackToForest(
 				referenceYear: reference.year,
 				forestYear: forest ? forest.year : null,
 				clearingYear: clearing ? clearing.year : null,
-				startYear: years[0] ?? null,
+				// Sempre há ao menos a referência entre os anos escolhidos
+				startYear: years[0]!,
 				years,
 				notes,
 			},

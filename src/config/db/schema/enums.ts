@@ -52,6 +52,7 @@ export const auditActionEnum = pgEnum('audit_action', [
 	'run_completed',
 	'run_failed',
 	'feature_reviewed',
+	'feature_geometry_adjusted',
 	'export_requested',
 	'export_generated',
 	'export_downloaded',

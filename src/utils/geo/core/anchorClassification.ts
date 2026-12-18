@@ -47,6 +47,9 @@ export function pixelsToHa(px: number, pixelSizeM: number): number {
 	return Number(((px * pixelSizeM * pixelSizeM) / 10_000).toFixed(4));
 }
 
+// Ano do marco legal do Código Florestal; é a única âncora que separa a área consolidada
+export const LEGAL_ANCHOR_YEAR = 2008;
+
 // Dias entre a data da cena e o marco legal (22/07 do ano-âncora); positivo = depois do marco
 export function daysFromCutoff(acquiredAtIso: string, anchorYear: number): number {
 	const cutoff = Date.UTC(anchorYear, 6, 22);

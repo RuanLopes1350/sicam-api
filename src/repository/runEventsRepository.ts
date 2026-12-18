@@ -181,7 +181,8 @@ export class RunEventsRepository {
 		return () => {
 			if (released) return;
 			released = true;
-			const count = this.activeSseByUser.get(userId) ?? 0;
+			// A vaga só é liberada uma vez e foi contada ao ser pega, então a contagem sempre existe aqui
+			const count = this.activeSseByUser.get(userId)!;
 			if (count <= 1) {
 				this.activeSseByUser.delete(userId);
 			} else {

@@ -8,14 +8,19 @@ import fp from './fpHelper.js';
 
 const PROBLEM_CONTENT_TYPE = 'application/problem+json; charset=utf-8';
 
+// Caminho da requisição sem a query string (nunca devolvemos parâmetros na resposta de erro)
+function pathOf(url: string): string {
+	return url.split('?')[0]!;
+}
+
 // RNF-02 & Contrato OpenAPI Seção 1.2: Padronização universal RFC 9457 sem vazamento de stack trace
 export const errorHandlerPlugin = fp(async (app: FastifyInstance) => {
 	app.setNotFoundHandler((request, reply) => {
 		const correlationId = request.correlationId || randomUUID();
 		const problem = buildProblemDetails({
 			code: 'ERR_RESOURCE_NOT_FOUND',
-			detail: `Rota ${request.method} ${request.url.split('?')[0]} não encontrada.`,
-			instance: request.url.split('?')[0] ?? request.url,
+			detail: `Rota ${request.method} ${pathOf(request.url)} não encontrada.`,
+			instance: pathOf(request.url),
 			correlationId,
 		});
 
@@ -24,7 +29,7 @@ export const errorHandlerPlugin = fp(async (app: FastifyInstance) => {
 
 	app.setErrorHandler((error: FastifyError | Error, request, reply) => {
 		const correlationId = request.correlationId || randomUUID();
-		const instance = request.url.split('?')[0] ?? request.url;
+		const instance = pathOf(request.url);
 
 		// 1. Rate Limiting (@fastify/rate-limit)
 		if ((error as FastifyError).statusCode === 429) {
@@ -76,7 +81,7 @@ export const errorHandlerPlugin = fp(async (app: FastifyInstance) => {
 		}
 
 		if ((error as FastifyError).validation) {
-			const validationItems = (error as FastifyError).validation ?? [];
+			const validationItems = (error as FastifyError).validation!;
 			const invalidParams: InvalidParamDetail[] = validationItems.map((item) => ({
 				field: item.instancePath ? item.instancePath.replace(/^\//, '') : 'body',
 				reason: (item.keyword ?? 'VALIDATION').toUpperCase(),

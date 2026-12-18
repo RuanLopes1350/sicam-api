@@ -227,6 +227,11 @@ export const DetectedFeatureItemSchema = z
 		dismissalReason: z.string().nullable(),
 		reviewedBy: CaseOperatorSummarySchema.nullable(),
 		reviewedAt: z.string().datetime().nullable(),
+		// Preenchidos só quando os vértices foram ajustados à mão
+		isAdjusted: z.boolean(),
+		originalAreaHa: z.number().nullable(),
+		originalGeometry: DetectedFeaturePolygonGeoJsonSchema.nullable(),
+		adjustedAt: z.string().datetime().nullable(),
 		createdAt: z.string().datetime(),
 	})
 	.strict();
@@ -280,6 +285,13 @@ export const ReviewFeatureResponseSchema = z
 	.object({
 		feature: DetectedFeatureItemSchema,
 		updatedSummary: RunAreaSummarySchema,
+	})
+	.strict();
+
+// null = desfazer o ajuste e voltar ao polígono detectado
+export const AdjustFeatureGeometryBodySchema = z
+	.object({
+		geomGeoJson: DetectedFeaturePolygonGeoJsonSchema.nullable(),
 	})
 	.strict();
 

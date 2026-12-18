@@ -4,7 +4,7 @@ import { CustomAlgorithmParamsSchema } from '../geo/core/ndviClassifier.js';
 import { CaseOperatorSummarySchema } from './caseValidation.js';
 
 // Sentinel-2 L2A só tem cobertura consistente no Brasil a partir de 2016/2017.
-// Anos anteriores (ex.: âncora 2008) dependem de outra fonte e ficam reservados em `anchorYear`.
+// Anos anteriores (âncora legal 2008 e referência 1998) vêm de outra fonte e são pedidos em `anchorYears`.
 export const MIN_SERIES_YEAR = 2016;
 export const MAX_SERIES_YEARS = 25;
 export const MAX_SEASON_SPAN_DAYS = 180;
@@ -43,7 +43,8 @@ export function buildCreateSeriesBodySchema(currentYear: number = new Date().get
 		.object({
 			// fixed_years: o operador informa os anos. back_to_forest: o sistema decide os anos
 			// (do ano de referência voltando até achar mata + N anos antes do desmate).
-			strategy: z.enum(['fixed_years', 'back_to_forest']).default('fixed_years'),
+			// annual_history: todos os anos desde 2016 até a referência, com a regra temporal
+			strategy: z.enum(['fixed_years', 'back_to_forest', 'annual_history']).default('fixed_years'),
 			years: z
 				.array(z.number().int().min(MIN_SERIES_YEAR).max(currentYear))
 				.min(2)
@@ -57,7 +58,13 @@ export function buildCreateSeriesBodySchema(currentYear: number = new Date().get
 			// Tolerância (% da área hoje sem mata) para considerar que um ano anterior "ganhou" mata
 			minGainPct: z.number().min(1).max(50).default(5),
 			minYear: z.number().int().min(MIN_SERIES_YEAR).max(currentYear).default(MIN_SERIES_YEAR),
-			anchorYear: z.number().int().min(1985).max(currentYear).nullable().optional(),
+			anchorYears: z
+				.array(z.number().int().min(1985).max(currentYear))
+				.max(2)
+				.refine((years) => new Set(years).size === years.length, {
+					message: 'anchorYears não pode conter anos duplicados.',
+				})
+				.default([]),
 			season: SeriesSeasonSchema.default({ ...DEFAULT_SEASON }),
 			providers: z
 				.array(z.enum(stacProviderEnum.enumValues))
@@ -75,6 +82,12 @@ export function buildCreateSeriesBodySchema(currentYear: number = new Date().get
 		.superRefine((body, ctx) => {
 			if (body.strategy === 'fixed_years' && !body.years) {
 				ctx.addIssue({ code: 'custom', path: ['years'], message: "years é obrigatório com strategy 'fixed_years'." });
+			}
+			if (body.strategy === 'annual_history' && body.years) {
+				ctx.addIssue({ code: 'custom', path: ['years'], message: "years não é aceito com strategy 'annual_history'." });
+			}
+			if (body.strategy === 'annual_history' && body.referenceYear !== undefined && body.referenceYear <= MIN_SERIES_YEAR) {
+				ctx.addIssue({ code: 'custom', path: ['referenceYear'], message: `referenceYear deve ser posterior a ${MIN_SERIES_YEAR}.` });
 			}
 			if (body.strategy === 'back_to_forest' && body.years) {
 				ctx.addIssue({
@@ -181,7 +194,20 @@ export const SeriesPlanSummarySchema = z
 		years: z.array(z.number().int()),
 		notes: z.array(z.string()),
 		clearedAreaPct: z.number().nullable().optional(),
+		temporal: z
+			.object({
+				startYear: z.number().int(),
+				endYear: z.number().int(),
+				intervals: z.array(
+					z.object({ lastForestYear: z.number().int(), firstClearedYear: z.number().int(), areaHa: z.number() }).strict(),
+				),
+				suppressedHa: z.number(),
+				regrowthHa: z.number(),
+			})
+			.strict()
+			.optional(),
 		anchor: SeriesAnchorSummarySchema.nullable().optional(),
+		historicalAnchors: z.array(SeriesAnchorSummarySchema).optional(),
 	})
 	.strict();
 
@@ -192,7 +218,7 @@ export const SeriesDetailResponseSchema = z
 		seriesNumber: z.number().int(),
 		status: SeriesStatusSchema,
 		referenceYear: z.number().int(),
-		anchorYear: z.number().int().nullable(),
+		anchorYears: z.array(z.number().int()),
 		years: z.array(z.number().int()),
 		season: z.object({ start: z.string(), end: z.string() }).strict(),
 		providers: z.array(z.enum(stacProviderEnum.enumValues)),
@@ -203,7 +229,7 @@ export const SeriesDetailResponseSchema = z
 		presetName: z.string(),
 		isCustomParams: z.boolean(),
 		engineVersion: z.string(),
-		strategy: z.enum(['fixed_years', 'back_to_forest']),
+		strategy: z.enum(['fixed_years', 'back_to_forest', 'annual_history']),
 		yearsBeforeClearing: z.number().int(),
 		minGainPct: z.number(),
 		minYear: z.number().int(),
