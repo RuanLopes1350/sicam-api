@@ -288,6 +288,14 @@ export const ReviewFeatureResponseSchema = z
 	})
 	.strict();
 
+// Resposta de "confirmar todas as marcações automáticas" de uma execução
+export const ConfirmAllFeaturesResponseSchema = z
+	.object({
+		runId: z.string().uuid(),
+		confirmedCount: z.number().int().min(0),
+	})
+	.strict();
+
 // null = desfazer o ajuste e voltar ao polígono detectado
 export const AdjustFeatureGeometryBodySchema = z
 	.object({

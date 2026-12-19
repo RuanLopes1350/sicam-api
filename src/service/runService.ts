@@ -794,6 +794,36 @@ export class RunService {
 		};
 	}
 
+	// Confirma de uma vez todas as marcações automáticas da execução: o analista olhou o conjunto e concorda com ele.
+	// Cada marcação confirmada vai para a auditoria, como na revisão uma a uma.
+	async confirmAllFeatures(rawParams: unknown, actor: AuthenticatedUser, clientCtx: RequestClientContext) {
+		const { runId } = RunIdParamsSchema.parse(rawParams);
+
+		const confirmedIds = await withTransaction(async (tx) => {
+			await lockReviewableRun(runId, tx);
+			const ids = await runRepository.confirmUnreviewedFeatures(runId, actor.id, tx);
+
+			for (const featureId of ids) {
+				await auditRepository.insert(
+					{
+						actorUserId: actor.id,
+						action: 'feature_reviewed',
+						entityType: 'detected_feature',
+						entityId: featureId,
+						ipAddress: clientCtx.ipAddress,
+						userAgent: clientCtx.userAgent,
+						correlationId: clientCtx.correlationId,
+						metadata: { runId, previousStatus: 'auto_detected', newStatus: 'confirmed', dismissalReason: null, confirmedInBulk: true },
+					},
+					tx,
+				);
+			}
+			return ids;
+		});
+
+		return { runId, confirmedCount: confirmedIds.length };
+	}
+
 	// Troca os vértices de um polígono detectado. geomGeoJson null desfaz o ajuste.
 	async adjustFeatureGeometry(
 		rawParams: unknown,

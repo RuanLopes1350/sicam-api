@@ -11,6 +11,9 @@ vi.mock('node:fs/promises', () => ({ access: pw.access }));
 
 type Handler = (route: { request: () => { url: () => string }; continue: () => string; abort: (reason: string) => string }) => unknown;
 
+// Devolve um PNG de mentira (em base64) a cada captura e guarda os pedidos para os testes conferirem
+const cdpSend = vi.fn(async (_method: string, _params: unknown) => ({ data: Buffer.from('png').toString('base64') }));
+
 function fakeBrowser() {
 	let routeHandler: Handler | null = null;
 	const context = {
@@ -18,11 +21,13 @@ function fakeBrowser() {
 		newPage: vi.fn(async () => ({
 			route: vi.fn(async (_pattern: string, handler: Handler) => { routeHandler = handler; }),
 			setContent: vi.fn(),
-			evaluate: vi.fn(),
+			// Sem argumento de texto conhecido, devolve a posição de uma prancha (usada na captura rápida)
+			evaluate: vi.fn(async () => ({ x: 0, y: 0, width: 794, height: 1123 })),
 			pdf: vi.fn(async () => new Uint8Array([1, 2, 3])),
 			screenshot: vi.fn(async () => new Uint8Array([4, 5])),
-			locator: vi.fn(() => ({ nth: () => ({ screenshot: vi.fn(async () => Buffer.from('png')) }) })),
 		})),
+		// Sessão do protocolo do Chromium: a captura rápida de PNG usa Page.captureScreenshot
+		newCDPSession: vi.fn(async () => ({ send: cdpSend })),
 	};
 	const listeners: Record<string, () => void> = {};
 	const browser = {
@@ -155,9 +160,18 @@ describe('geração do PDF', () => {
 		const open = fakeBrowser();
 		pw.launch.mockResolvedValue(open.browser);
 
-		const result = await renderer.renderSheetsToPdfAndPngs('<p/>', 2);
+		const result = await renderer.renderSheetsToPdfAndPngs('<p/>', 2, 'A4', 3);
 
 		expect(result.sheetPngs).toHaveLength(2);
+		// Cada prancha é capturada pelo protocolo, na escala pedida, com a compressão rápida de PNG
+		expect(cdpSend).toHaveBeenCalledTimes(2);
+		expect(cdpSend).toHaveBeenCalledWith('Page.captureScreenshot', {
+			format: 'png',
+			clip: { x: 0, y: 0, width: 794, height: 1123, scale: 3 },
+			captureBeyondViewport: true,
+			optimizeForSpeed: true,
+		});
+		expect(result.sheetPngs[0]!.toString()).toBe('png');
 		expect(result.pdfSha256).toHaveLength(64);
 		expect(open.route('data:x')).toBe('continuou');
 		expect(open.route('about:blank')).toBe('continuou');
@@ -165,9 +179,8 @@ describe('geração do PDF', () => {
 		expect(result.blockedRequests).toEqual(['https://internet.exemplo']);
 
 		open.context.newPage.mockResolvedValueOnce({
-			route: vi.fn(), setContent: vi.fn(), evaluate: vi.fn(),
+			route: vi.fn(), setContent: vi.fn(), evaluate: vi.fn(async () => ({ x: 0, y: 100, width: 1, height: 1 })),
 			pdf: vi.fn(async () => Buffer.from('pdf')),
-			locator: vi.fn(() => ({ nth: () => ({ screenshot: vi.fn(async () => new Uint8Array([1])) }) })),
 		} as never);
 		const bytes = await renderer.renderSheetsToPdfAndPngs('<p/>', 1, 'A3', 1);
 		expect(Buffer.isBuffer(bytes.sheetPngs[0])).toBe(true);

@@ -10,7 +10,9 @@ import {
 } from '../stacClient.js';
 
 export type OpticalBandName = 'BLUE' | 'GREEN' | 'RED' | 'NIR';
-export type LogicalBandName = OpticalBandName | 'SCL';
+// Bandas de infravermelho de ondas curtas, lidas só quando o chamador pede (treino do modelo)
+export type SwirBandName = 'SWIR1' | 'SWIR2';
+export type LogicalBandName = OpticalBandName | SwirBandName | 'SCL';
 
 export interface RadiometricCalibration {
 	scale: number;
@@ -53,6 +55,12 @@ export function resolveBandAsset(
 		case 'NIR':
 			candidateKeys = cfg.opticalBandAssetKeys.nir;
 			break;
+		case 'SWIR1':
+			candidateKeys = cfg.opticalBandAssetKeys.swir1;
+			break;
+		case 'SWIR2':
+			candidateKeys = cfg.opticalBandAssetKeys.swir2;
+			break;
 		case 'SCL':
 			candidateKeys = cfg.sclAssetKeys;
 			break;
@@ -77,7 +85,7 @@ export function resolveBandAsset(
 export function resolveOpticalRadiometry(
 	item: StacItemRaw,
 	provider: StacProvider,
-	band: OpticalBandName,
+	band: OpticalBandName | SwirBandName,
 ): RadiometricCalibration {
 	const { asset } = resolveBandAsset(item, provider, band);
 	const bandMeta = asset['raster:bands']?.[0];

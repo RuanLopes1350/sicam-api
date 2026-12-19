@@ -410,5 +410,31 @@ describe('Task API-10 - Exporters CSV/GeoJSON/KML, Manifesto SHA-256 e Empacotam
 			expect(() => extractZipEntriesFromBuffer(Buffer.from('short'))).toThrow();
 			expect(() => extractZipEntriesFromBuffer(Buffer.alloc(64, 0))).toThrow();
 		});
+
+		it('guarda JPEG, PNG e PDF sem recomprimir e comprime o resto (texto), com o conteúdo intacto', async () => {
+			// Dados repetitivos: se fossem comprimidos, o zip ficaria muito menor que a soma dos arquivos
+			const repetitive = Buffer.alloc(200_000, 7);
+			const entries = ['foto.JPG', 'prancha.png', 'carta.pdf', 'dados.json'].map((path) => ({ path, buffer: repetitive }));
+
+			const { zipBuffer } = await buildDeterministicZipBuffer(entries, new Date('2026-12-19T12:00:00Z'));
+
+			// No diretório central do zip, cada entrada traz o método (0 = guardado, 8 = comprimido) e o tamanho guardado
+			const methods = new Map<string, { method: number; stored: number }>();
+			for (let offset = zipBuffer.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])); offset !== -1; offset = zipBuffer.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), offset + 4)) {
+				const nameLength = zipBuffer.readUInt16LE(offset + 28);
+				const name = zipBuffer.subarray(offset + 46, offset + 46 + nameLength).toString();
+				methods.set(name, { method: zipBuffer.readUInt16LE(offset + 10), stored: zipBuffer.readUInt32LE(offset + 20) });
+			}
+			expect(methods.get('foto.JPG')).toEqual({ method: 0, stored: repetitive.length });
+			expect(methods.get('prancha.png')).toEqual({ method: 0, stored: repetitive.length });
+			expect(methods.get('carta.pdf')).toEqual({ method: 0, stored: repetitive.length });
+			expect(methods.get('dados.json')!.method).toBe(8);
+			expect(methods.get('dados.json')!.stored).toBeLessThan(repetitive.length / 10);
+
+			const unpacked = extractZipEntriesFromBuffer(zipBuffer);
+			for (const entry of entries) {
+				expect(unpacked.get(entry.path)!.buffer.equals(entry.buffer)).toBe(true);
+			}
+		});
 	});
 });

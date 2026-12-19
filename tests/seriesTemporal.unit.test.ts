@@ -55,6 +55,24 @@ describe('quadro temporal e coordenadas da carta-imagem', () => {
 		expect(svg).toContain('<g clip-path="url(#clip-main)">');
 	});
 
+	it('o contorno do desmatamento detectado vem cinza tracejado, com fio branco por baixo, recortado na imagem', () => {
+		const base = {
+			jpegDataUri: 'data:image/jpeg;base64,AAAA', widthPx: 500, heightPx: 600, bboxUtm: [812000, 8592000, 814500, 8595000] as [number, number, number, number], utmSrid: 31980,
+			aoiRings4674: [[[-60.12, -12.71], [-60.119, -12.71], [-60.119, -12.709], [-60.12, -12.71]]] as Array<Array<[number, number]>>,
+			label: 'x', nameForClip: 'main',
+		};
+
+		const withOutline = renderTemporalPanelSvg({ ...base, detectedRings4674: base.aoiRings4674 });
+		expect(withOutline).toContain('data-role="detected"');
+		expect(withOutline).toContain('data-role="detected-halo"');
+		expect(withOutline).toContain('stroke="#475569"');
+		expect(withOutline).toContain('stroke-dasharray=');
+		expect(withOutline).toContain('<g clip-path="url(#clip-main)"><path data-role="detected-halo"');
+
+		expect(renderTemporalPanelSvg(base)).not.toContain('data-role="detected"');
+		expect(renderTemporalPanelSvg({ ...base, detectedRings4674: [] })).not.toContain('data-role="detected"');
+	});
+
 	it('quadro enorme usa o maior espaçamento de coordenadas; quadro minúsculo usa a menor barra de escala', () => {
 		const panel = (halfSizeM: number) =>
 			renderTemporalPanelSvg({

@@ -167,16 +167,19 @@ export class CbersImageService {
 			bboxUtm: request.bboxUtm,
 		};
 
+		const readStart = Date.now();
 		try {
 			const stored = await storageRepository.getPrivateObjectBytes(key);
 			const cached = JSON.parse(stored.buffer.toString('utf8')) as { validPct: number; cloudPct?: number; png: string };
 			// Recortes guardados antes da estimativa de nuvem valem como sem nuvem
+			logger.info({ sceneId: scene.id, ms: Date.now() - readStart, cache: 'acerto' }, 'Recorte CBERS lido do cache.');
 			return { ...common, validPct: cached.validPct, cloudPct: cached.cloudPct ?? 0, png: Buffer.from(cached.png, 'base64') };
 		} catch {
 			// ainda não está guardado
 		}
 
 		const frame = await this.readFrame(scene, request);
+		logger.info({ sceneId: scene.id, ms: Date.now() - readStart, cache: 'erro', fusionada: Boolean(scene.l4Bands) }, 'Recorte CBERS baixado do INPE.');
 		try {
 			await storageRepository.putPrivateObject({
 				key,

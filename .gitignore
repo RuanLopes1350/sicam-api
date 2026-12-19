@@ -10,3 +10,12 @@ coverage/
 infra/seaweedfs/s3.local.json
 backups/
 restauracao_arquivos/
+
+# Python do treino do modelo (Fase 5)
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# Segredos da implantação em servidor (gerados por deploy/gerar-segredos.sh)
+deploy/.env.prod
+deploy/secrets/

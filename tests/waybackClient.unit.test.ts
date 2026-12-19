@@ -247,11 +247,11 @@ describe('escolha do melhor par de safras', () => {
 	const t0 = new Date('2020-06-01');
 	const t1 = new Date('2024-06-01');
 
-	it('sem safras não escolhe nada e com uma só usa a mesma nos dois lados', () => {
+	it('sem safras não escolhe nada, e uma safra de outro ano também não serve de reserva', () => {
 		expect(client.selectBestWaybackPair([], t0, t1)).toEqual({ selectedT0: null, selectedT1: null });
 
-		const only = vintage(1, '2022-01-01');
-		expect(client.selectBestWaybackPair([only], t0, t1)).toEqual({ selectedT0: only, selectedT1: only });
+		// Uma foto de 2022 não é de 2020 nem de 2024: nenhum lado a aceita
+		expect(client.selectBestWaybackPair([vintage(1, '2022-01-01')], t0, t1)).toEqual({ selectedT0: null, selectedT1: null });
 	});
 
 	it('escolhe T1 pela data mais próxima e T0 entre as anteriores perto da data inicial', () => {
@@ -265,16 +265,17 @@ describe('escolha do melhor par de safras', () => {
 		expect(pair.selectedT0!.releaseNum).toBe(2);
 	});
 
-	it('sem safra dentro da margem de T0 usa as anteriores, e sem anteriores usa as outras', () => {
-		const late = client.selectBestWaybackPair([vintage(1, '2022-01-01'), vintage(2, '2024-05-01')], t0, t1);
-		expect(late.selectedT0!.releaseNum).toBe(1);
+	it('sem foto do ano de um lado, esse lado fica vazio em vez de usar outro ano', () => {
+		const noT0Year = client.selectBestWaybackPair([vintage(1, '2022-01-01'), vintage(2, '2024-05-01')], t0, t1);
+		expect(noT0Year.selectedT0).toBeNull();
+		expect(noT0Year.selectedT1!.releaseNum).toBe(2);
 
-		const noEarlier = client.selectBestWaybackPair([vintage(1, '2024-05-01'), vintage(2, '2024-05-01', '2024-05-01')], t0, t1);
-		expect(noEarlier.selectedT1!.releaseNum).toBe(1);
-		expect(noEarlier.selectedT0!.releaseNum).toBe(2);
+		const onlyT1Year = client.selectBestWaybackPair([vintage(1, '2024-05-01')], t0, t1);
+		expect(onlyT1Year.selectedT1!.releaseNum).toBe(1);
+		expect(onlyT1Year.selectedT0).toBeNull();
 	});
 
-	it('nos empates, T1 fica com a safra mais nova e T0 com a mais antiga; data efetiva inválida usa a data de publicação', () => {
+	it('nos empates vale a primeira da lista; data efetiva inválida usa a data de publicação', () => {
 		const tie = client.selectBestWaybackPair(
 			[vintage(1, '2023-06-01', '2023-06-01'), vintage(2, '2023-06-01', '2023-06-01'), vintage(3, '2024-12-01', '2024-12-01')],
 			new Date('2023-06-01'),

@@ -221,6 +221,19 @@ describe('carta principal e croqui de acesso', () => {
 		expect(html).not.toContain('Ponto de referência (centro da AOI)');
 	});
 
+	it('a legenda só cita o contorno do desmatamento detectado quando o mapa o desenha', () => {
+		const withOutline = (shown: boolean | undefined) =>
+			buildMainSheet(makeCommon({ damage }), {
+				mapSvg: '<svg id="map"></svg>', sketchSvg: '<svg id="sketch"></svg>', roadsAvailable: true,
+				referenceLabel: 'ref', outcomeLabel: 'ok', automaticAreas, detectedOutlineShown: shown,
+			});
+
+		expect(withOutline(true)).toContain('Desmatamento detectado (indicativo)');
+		expect(withOutline(true)).toContain('Dano ambiental de ');
+		expect(withOutline(false)).not.toContain('Desmatamento detectado (indicativo)');
+		expect(withOutline(undefined)).not.toContain('Desmatamento detectado (indicativo)');
+	});
+
 	describe('destaque da área: dano delimitado ou desmatamento detectado', () => {
 		const detected = { ...automaticAreas, suppression: { fromDate: '31/07/2022', toDate: '21/07/2023', areaHa: 0.6012 } };
 		const mainWith = (common: SheetCommon, areas: AutomaticAreas) =>

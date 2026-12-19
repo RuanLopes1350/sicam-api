@@ -55,3 +55,22 @@ O resultado mostra, separados para treino e teste: IoU médio (quanto o desenho 
 - Se o erro de área e o IoU forem aceitáveis para o uso (decisão do comando e do analista, não do sistema), adie as Fases 5 e 6. Se não forem, o treino do modelo passa a valer o esforço.
 
 Registre no plano o número que apareceu no teste e a decisão tomada.
+
+## Caminho com rótulos públicos (PRODES), sem desenhar à mão
+
+Em 19/12/2026 a Fase 4 foi feita com os polígonos do PRODES (INPE, TerraBrasilis), que são públicos. Os comandos ficam em `src/scripts/phase4/` e gravam tudo em `~/referencia-fase4` (fora do repositório). Em ordem:
+
+1. `corepack pnpm exec tsx src/scripts/phase4/fetchLabels.cli.ts` baixa os polígonos de Rondônia por ano (só geometria, ano, data da imagem e área).
+2. `corepack pnpm exec tsx src/scripts/phase4/sample.cli.ts --per-stratum=25 --negatives=34` sorteia a amostra com semente fixa, em quatro faixas de tamanho, e divide treino e teste por células de 5 km. Por padrão usa eventos de 2023 a 2025, porque o catálogo do INPE só tem Sentinel-2 de 2022 em diante em Rondônia (`--years=` muda).
+3. `corepack pnpm exec tsx src/scripts/phase4/cacheBands.cli.ts --concurrency=3` escolhe as cenas de antes e depois (INPE primeiro; `--with-aws` inclui a AWS) e guarda as bandas em disco. É retomável.
+4. `corepack pnpm exec tsx src/scripts/phase4/review.cli.ts` gera a página de conferência (`conferencia/conferencia.html`) para uma pessoa marcar, em cerca de 40 áreas, se o rótulo confere com o que se vê. A página não mostra o que o método apontou.
+5. `corepack pnpm exec tsx src/scripts/phase4/tune.cli.ts` ajusta os limiares só no grupo de treino e grava `melhores_parametros.json`.
+6. `corepack pnpm exec tsx src/scripts/phase4/predict.cli.ts --split=test --params=... --also-preset --conferencia=...` lê o grupo de teste uma única vez (a segunda leitura exige `--force`) e grava os casos, também sem as áreas marcadas como errado ou dúvida.
+7. `corepack pnpm accuracy:report --dir=~/referencia-fase4/casos_test --year-tolerance=1` mostra a nota.
+
+Cuidados: a data de uma base pública é a da detecção, por isso o acerto do ano aceita um ano de diferença; os controles de mata estável (sem desmatamento conhecido) medem o falso alarme; e o "erro médio de área" explode quando uma referência recortada fica minúscula, então vale olhar o "erro da área total".
+
+## Treino do modelo (Fase 5)
+
+O passo a passo do treino, com SWIR e comparação com o NDVI ajustado, está em `ml/README.md`. O leitor de bandas aceita as bandas B11 e B12 (`withSwir: true`), e o `cacheBands.cli.ts` as guarda com `--swir`.
+

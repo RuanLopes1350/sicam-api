@@ -1,0 +1,211 @@
+# SICAM em servidor compartilhado (VPS com outros projetos).
+#
+# Cuidados para não atrapalhar quem já está no servidor:
+#   - Nenhuma porta fica aberta para a internet. A API e a tela só escutam em 127.0.0.1 e o proxy que já existe
+#     no servidor (nginx, Caddy, Traefik...) encaminha o tráfego. Banco, Redis e arquivos não têm porta no servidor.
+#   - Cada serviço tem teto de memória e de CPU. Se um passar do teto, só o container dele é reiniciado.
+#   - O worker (o que mais gasta) fica com prioridade menor para o Linux sacrificar primeiro, se faltar memória.
+#   - Rede, volumes e nomes de container têm o prefixo sicam-prod, para não colidir com os outros projetos.
+#   - Os registros (logs) giram: no máximo 30 MB por serviço.
+#
+# Uso (dentro da pasta deploy, com ../sicam-front ao lado desta pasta do sicam-api):
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+name: sicam-prod
+
+x-comum: &comum
+  init: true
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+x-banco: &banco
+  DATABASE_URL: postgresql://app_runtime:${APP_RUNTIME_PASSWORD:?defina no .env.prod}@postgres:5432/sicam
+  DATABASE_MIGRATOR_URL: postgresql://app_migrator:${APP_MIGRATOR_PASSWORD:?defina no .env.prod}@postgres:5432/sicam
+  REDIS_URL: redis://:${REDIS_PASSWORD:?defina no .env.prod}@redis:6379
+  S3_ENDPOINT: http://s3:9000
+  S3_REGION: us-east-1
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?defina no .env.prod}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?defina no .env.prod}
+  S3_BUCKET: sicam-artifacts
+  S3_FORCE_PATH_STYLE: "true"
+  JWT_ED25519_PRIVATE_KEY_B64: ${JWT_ED25519_PRIVATE_KEY_B64:?defina no .env.prod}
+  JWT_ED25519_PUBLIC_KEY_B64: ${JWT_ED25519_PUBLIC_KEY_B64:?defina no .env.prod}
+  NODE_ENV: production
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+
+x-limites-da-analise: &limites
+  MIN_AOI_AREA_HA: ${MIN_AOI_AREA_HA:-0.5}
+  MAX_AOI_AREA_HA: ${MAX_AOI_AREA_HA:-5000}
+  MAX_AOI_VERTICES: ${MAX_AOI_VERTICES:-500}
+  MAX_ACTIVE_RUNS_PER_USER: ${MAX_ACTIVE_RUNS_PER_USER:-2}
+  GEO_MAX_PIXELS_GUARD: ${GEO_MAX_PIXELS_GUARD:-8000000}
+  ENFORCE_IMPORTED_UF_COVERAGE: "true"
+
+services:
+  postgres:
+    <<: *comum
+    image: postgis/postgis:16-3.4-alpine
+    container_name: sicam-prod-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?defina no .env.prod}
+      POSTGRES_DB: sicam
+      APP_MIGRATOR_PASSWORD: ${APP_MIGRATOR_PASSWORD:?defina no .env.prod}
+      APP_RUNTIME_PASSWORD: ${APP_RUNTIME_PASSWORD:?defina no .env.prod}
+    # Ajustes para um banco que divide a máquina com outros projetos
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "effective_cache_size=768MB", "-c", "work_mem=16MB", "-c", "maintenance_work_mem=64MB", "-c", "max_connections=60"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres-init-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
+    mem_limit: ${POSTGRES_MEM_LIMIT:-1g}
+    cpus: ${POSTGRES_CPUS:-1.5}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d sicam"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    <<: *comum
+    image: redis:7-alpine
+    container_name: sicam-prod-redis
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?defina no .env.prod}
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    # noeviction: a fila de trabalhos nunca pode perder itens para liberar memória
+    command: ["sh", "-c", "exec redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy noeviction --requirepass \"$$REDIS_PASSWORD\""]
+    volumes:
+      - redis_data:/data
+    # O script de entrada precisa acertar o dono da pasta de dados e trocar de usuário; o resto é retirado
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE"]
+    mem_limit: ${REDIS_MEM_LIMIT:-384m}
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  # Armazenamento de arquivos privado (compatível com S3): cartas, pacotes, imagens guardadas
+  s3:
+    <<: *comum
+    image: chrislusf/seaweedfs:latest
+    container_name: sicam-prod-s3
+    command: ["server", "-dir=/data", "-s3", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json"]
+    volumes:
+      - s3_data:/data
+      - ./secrets/s3.json:/etc/seaweedfs/s3.json:ro
+    mem_limit: ${S3_MEM_LIMIT:-768m}
+    cpus: 1
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Aplica as migrações do banco e termina
+  migrator:
+    <<: *comum
+    restart: "no"
+    build: { context: .., dockerfile: Dockerfile, target: api }
+    image: sicam-prod-api:local
+    container_name: sicam-prod-migrator
+    command: ["node", "dist/config/db/migrate.js"]
+    environment:
+      <<: *banco
+    depends_on:
+      postgres: { condition: service_healthy }
+    mem_limit: 384m
+
+  # Comandos avulsos (primeiro administrador, malha do IBGE, bases legais). Não sobe com o resto:
+  #   docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm tarefas node dist/seeds/index.js
+  tarefas:
+    <<: *comum
+    restart: "no"
+    profiles: ["tarefas"]
+    image: sicam-prod-api:local
+    environment:
+      <<: *banco
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
+      SEED_ADMIN_NAME: ${SEED_ADMIN_NAME:-Administrador}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+    mem_limit: 768m
+    cpus: 1
+    depends_on:
+      migrator: { condition: service_completed_successfully }
+
+  api:
+    <<: *comum
+    image: sicam-prod-api:local
+    container_name: sicam-prod-api
+    environment:
+      <<: [*banco, *limites]
+      HOST: 0.0.0.0
+      PORT: "3333"
+      FRONTEND_ORIGIN: ${SICAM_PUBLIC_URL:?defina no .env.prod}
+      API_PROBLEM_BASE_URI: ${SICAM_PUBLIC_URL}/problems
+      NODE_OPTIONS: --max-old-space-size=512
+    ports:
+      - "127.0.0.1:${API_HOST_PORT:-13333}:3333"
+    cap_drop: ["ALL"]
+    mem_limit: ${API_MEM_LIMIT:-768m}
+    cpus: ${API_CPUS:-1}
+    pids_limit: 256
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      s3: { condition: service_healthy }
+      migrator: { condition: service_completed_successfully }
+
+  # Processa as análises e gera as cartas (usa o Chromium). É o serviço que mais consome.
+  worker:
+    <<: *comum
+    build: { context: .., dockerfile: Dockerfile, target: worker }
+    image: sicam-prod-worker:local
+    container_name: sicam-prod-worker
+    shm_size: "512mb"
+    environment:
+      <<: [*banco, *limites]
+      # Uma análise por vez: em servidor compartilhado, ninguém disputa a memória
+      WORKER_GEO_CONCURRENCY: ${WORKER_GEO_CONCURRENCY:-1}
+      NODE_OPTIONS: --max-old-space-size=1536
+    mem_limit: ${WORKER_MEM_LIMIT:-3g}
+    cpus: ${WORKER_CPUS:-2}
+    pids_limit: 768
+    # Se faltar memória no servidor, o Linux escolhe este serviço antes dos outros projetos
+    oom_score_adj: 500
+    stop_grace_period: 60s
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      s3: { condition: service_healthy }
+      migrator: { condition: service_completed_successfully }
+
+  web:
+    <<: *comum
+    build:
+      context: ../../sicam-front
+      dockerfile: Dockerfile
+      args:
+        # Vazio: a tela chama /api/... no mesmo endereço em que foi aberta (o proxy encaminha para a API)
+        NEXT_PUBLIC_API_BASE_URL: ""
+    image: sicam-prod-web:local
+    container_name: sicam-prod-web
+    environment:
+      NODE_ENV: production
+      PORT: "5173"
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "127.0.0.1:${WEB_HOST_PORT:-15173}:5173"
+    cap_drop: ["ALL"]
+    mem_limit: ${WEB_MEM_LIMIT:-384m}
+    cpus: 0.5
+    pids_limit: 128
+
+volumes:
+  postgres_data:
+  redis_data:
+  s3_data:

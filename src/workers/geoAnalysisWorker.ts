@@ -11,6 +11,7 @@ import runRepository, {
 	type PersistRasterAssetInput,
 } from '../repository/runRepository.js';
 import { storageRepository } from '../repository/storageRepository.js';
+import { loadDeforestationModelCached } from '../utils/geo/core/deforestationModel.js';
 import { runGeoCoreAnalysisPipeline } from '../utils/geo/core/geoCorePipeline.js';
 import type { SafeFetchOptions } from '../utils/helpers/antiSsrfHttp.js';
 import seriesService from '../service/seriesService.js';
@@ -220,6 +221,11 @@ export async function processGeoAnalysisJob(
 		const t0Items = ctx.t0StacMetadata.items.map((item) => item.raw);
 		const t1Items = ctx.t1StacMetadata.items.map((item) => item.raw);
 
+		// Modelo configurado e inválido derruba a análise (de propósito): não se cai em silêncio para só NDVI
+		const deforestationModel = env.DEFORESTATION_MODEL_DIR
+			? await loadDeforestationModelCached(env.DEFORESTATION_MODEL_DIR)
+			: null;
+
 		const pipelineResult = await runGeoCoreAnalysisPipeline({
 			aoiGeoJson: ctx.aoiGeoJson,
 			utmSrid: ctx.utmSrid,
@@ -230,6 +236,7 @@ export async function processGeoAnalysisJob(
 			algorithmParams: ctx.algorithmParams,
 			maxPixelsGuard: env.GEO_MAX_PIXELS_GUARD,
 			safeFetchOptions: opts.safeFetchOptions,
+			deforestationModel,
 			onStage: async (stage, detail) => {
 				const stageMeta = STAGE_PROGRESS_META[stage];
 				await runRepository.updateRunProcessingStage(runId, stage);

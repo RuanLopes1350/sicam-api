@@ -4,6 +4,7 @@ import auditRepository from '../repository/auditRepository.js';
 import caseRepository from '../repository/caseRepository.js';
 import exportRepository from '../repository/exportRepository.js';
 import runEventsRepository from '../repository/runEventsRepository.js';
+import runRepository from '../repository/runRepository.js';
 import seriesExportRepository from '../repository/seriesExportRepository.js';
 import seriesRepository from '../repository/seriesRepository.js';
 import { storageRepository } from '../repository/storageRepository.js';
@@ -14,7 +15,7 @@ import {
 	SeriesExportDownloadQuerySchema,
 	SeriesExportIdParamsSchema,
 } from '../utils/validation/seriesExportValidation.js';
-import { assertReadyForEmission } from '../utils/validation/emissionRules.js';
+import { assertDetectionsReviewed, assertReadyForEmission } from '../utils/validation/emissionRules.js';
 import { SeriesIdParamsSchema } from '../utils/validation/seriesValidation.js';
 import { buildSeriesPackage } from './seriesPackageBuilder.js';
 import { listPerimeterVertices } from '../utils/geo/cartography/plateAnnex.js';
@@ -73,6 +74,9 @@ export class SeriesExportService {
 			throw new DomainError('ERR_RUN_NOT_REVIEWABLE', 'A série ainda não tem comparações concluídas para exportar.');
 		}
 		assertReadyForEmission(await caseRepository.findEmissionFields(detail.series.caseId));
+		// As marcações de todas as comparações da série contam juntas
+		const unreviewedCount = await runRepository.countUnreviewedFeatures(detail.runs.map((run) => run.runId));
+		assertDetectionsReviewed(unreviewedCount, body.acknowledgeUnreviewed);
 		if (await seriesExportRepository.hasActiveForSeries(seriesId)) {
 			throw new DomainError('ERR_CONCURRENT_JOBS_LIMIT', 'Já existe uma exportação em andamento para esta série.');
 		}

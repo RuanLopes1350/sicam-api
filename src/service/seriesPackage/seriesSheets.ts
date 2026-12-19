@@ -4,6 +4,7 @@ import { renderMapPanelSvg } from '../../utils/geo/cartography/utmGridSvg.js';
 import { composePrintFramePngDataUri } from '../../utils/geo/cartography/rasterFrameComposer.js';
 import type { LockedCartographicFrame } from '../../utils/geo/cartography/scaleAndLayout.js';
 import { summarizeAutomaticAreas } from '../../utils/geo/cartography/automaticAreaSummary.js';
+import { countFeaturesNotReviewed } from '../../utils/geo/cartography/areaStatements.js';
 import { buildComparisonSheet, buildSummarySheet, buildYearSheet, type SheetCommon } from '../../utils/geo/cartography/seriesPlates.js';
 import {
 	epochDateLabel,
@@ -23,6 +24,7 @@ export function buildAutomaticAreas(data: LoadedSeries) {
 	const { series, epochByYear, years, first, comparisons } = data;
 	const referenceYear = years[years.length - 1]!;
 	return summarizeAutomaticAreas({
+		unreviewedCount: countFeaturesNotReviewed(comparisons.flatMap((comparison) => comparison.bundle.activeFeatures)),
 		plan: series.planSummary,
 		referenceDate: epochDateLabel(epochByYear.get(referenceYear)?.acquiredAt, referenceYear),
 		lotAreaHa: first.aoiAreaHa,
@@ -79,6 +81,41 @@ export function buildSummarySheetEntry(
 
 // Mapa da prancha de verificação: foto do ano com a grade UTM, a AOI e as feições em vetor.
 // A foto vai em JPEG (qualidade 93), que é a parte pesada do PDF.
+// A foto do ano (recorte na moldura da prancha, em JPEG) é a parte cara e não depende das feições:
+// a prancha do ano e a da comparação que termina nele usam a mesma. Fica guardada por conjunto de imagens.
+const photoCache = new WeakMap<SceneImageSet, Map<number, Promise<string>>>();
+
+function verificationPhotoDataUri(data: LoadedSeries, images: SceneImageSet, lockedFrame: LockedCartographicFrame, year: number): Promise<string> {
+	let byYear = photoCache.get(images);
+	if (!byYear) {
+		byYear = new Map();
+		photoCache.set(images, byYear);
+	}
+	let photo = byYear.get(year);
+	if (!photo) {
+		photo = renderVerificationPhoto(data, images, lockedFrame, year);
+		byYear.set(year, photo);
+	}
+	return photo;
+}
+
+async function renderVerificationPhoto(data: LoadedSeries, images: SceneImageSet, lockedFrame: LockedCartographicFrame, year: number): Promise<string> {
+	// Prefere a imagem de 2 m; sem ela, a cena Sentinel-2 da análise
+	const sharpImage = images.sharpByYear.get(year);
+	const pngDataUri = await composePrintFramePngDataUri({
+		sourcePngBuffer: sharpImage ? sharpImage.png : data.rasterByYear.get(year)!,
+		gridBboxUtm: sharpImage ? sharpImage.bboxUtm : images.gridBbox,
+		mapBboxUtm: lockedFrame.mapBboxUtm,
+		targetWidthPx: lockedFrame.layout.mapInnerWidthPx,
+		targetHeightPx: lockedFrame.layout.mapInnerHeightPx,
+		// O PNG é decodificado logo abaixo para virar JPEG: comprimir mais só gasta tempo
+		compressionLevel: 1,
+	});
+	const png = Buffer.from(pngDataUri.slice(pngDataUri.indexOf(',') + 1), 'base64');
+	const jpg = await sharp(png).flatten({ background: '#F1F5F9' }).jpeg({ quality: 93, mozjpeg: true }).toBuffer();
+	return `data:image/jpeg;base64,${jpg.toString('base64')}`;
+}
+
 async function renderVerificationPanel(
 	data: LoadedSeries,
 	images: SceneImageSet,
@@ -86,23 +123,12 @@ async function renderVerificationPanel(
 	year: number,
 	features: CartographyRunBundle['activeFeatures'],
 ): Promise<string> {
-	const { first, rasterByYear } = data;
-	// Prefere a imagem de 2 m; sem ela, a cena Sentinel-2 da análise
-	const sharpImage = images.sharpByYear.get(year);
-	const pngDataUri = await composePrintFramePngDataUri({
-		sourcePngBuffer: sharpImage ? sharpImage.png : rasterByYear.get(year)!,
-		gridBboxUtm: sharpImage ? sharpImage.bboxUtm : images.gridBbox,
-		mapBboxUtm: lockedFrame.mapBboxUtm,
-		targetWidthPx: lockedFrame.layout.mapInnerWidthPx,
-		targetHeightPx: lockedFrame.layout.mapInnerHeightPx,
-	});
-	const png = Buffer.from(pngDataUri.slice(pngDataUri.indexOf(',') + 1), 'base64');
-	const jpg = await sharp(png).flatten({ background: '#F1F5F9' }).jpeg({ quality: 93, mozjpeg: true }).toBuffer();
+	const { first } = data;
 	return renderMapPanelSvg({
 		panelKey: 't1',
 		frame: lockedFrame,
 		utmSrid: first.utmSrid,
-		rgbDataUri: `data:image/jpeg;base64,${jpg.toString('base64')}`,
+		rgbDataUri: await verificationPhotoDataUri(data, images, lockedFrame, year),
 		aoiGeoJson: first.aoiGeoJson,
 		features,
 		damageGeoJson: first.damage?.geoJson,
@@ -126,6 +152,8 @@ export async function buildVerificationSheets(
 	const sheets: Sheet[] = [];
 	// Com imagem de 2 m exigida, ano sem ela não tem prancha (a Sentinel-2 ampliada sairia borrada)
 	const hasImage = (year: number) => !images.requireSharp || images.sharpByYear.has(year);
+	// As fotos de todos os anos são preparadas ao mesmo tempo (o sharp usa vários núcleos); as pranchas depois só montam o texto
+	await Promise.all(data.years.filter(hasImage).map((year) => verificationPhotoDataUri(data, images, lockedFrame, year)));
 	for (const year of data.years.filter(hasImage)) {
 		const epoch = data.epochByYear.get(year);
 		const html = buildYearSheet(

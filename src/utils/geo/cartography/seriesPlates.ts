@@ -1,6 +1,14 @@
 import type { FeatureClass } from '../../../config/db/schema/enums.js';
 import { type BrandInfo, brandHeaderHtml } from './brand.js';
-import { DAMAGE_COLOR, LOT_COLOR, LOT_LEGEND_LABEL, REFERENCE_COLOR, REFERENCE_LEGEND_LABEL } from './annotationStyle.js';
+import {
+	DAMAGE_COLOR,
+	DETECTED_COLOR,
+	DETECTED_LEGEND_LABEL,
+	LOT_COLOR,
+	LOT_LEGEND_LABEL,
+	REFERENCE_COLOR,
+	REFERENCE_LEGEND_LABEL,
+} from './annotationStyle.js';
 import { ROAD_COLOR } from './mapOverlays.js';
 import { ANNEX_CSS } from './plateAnnex.js';
 import {
@@ -322,8 +330,8 @@ export function buildSummarySheet(common: SheetCommon, d: SummaryData): string {
 	const cmpRows = d.comparisons
 		.map((c) => `<tr><td>${escapeHtmlStrict(c.label)}</td><td>${f(c.deforestationHa)}</td><td>${f(c.degradationHa)}</td><td>${f(c.regrowthHa)}</td></tr>`)
 		.join('');
-	const damageBox = common.damage ? damageHighlightHtml(common.damage.areaHa) : detectedHighlightHtml(d.automaticAreas.suppression);
-	const automaticBox = automaticAreasBoxHtml(buildAutomaticAreaRows(d.automaticAreas));
+	const damageBox = common.damage ? damageHighlightHtml(common.damage.areaHa) : detectedHighlightHtml(d.automaticAreas.suppression, d.automaticAreas.unreviewedCount);
+	const automaticBox = automaticAreasBoxHtml(buildAutomaticAreaRows(d.automaticAreas), d.automaticAreas.unreviewedCount);
 	const anchor = d.anchor ? anchorNoteBox(d.anchor) : '';
 	const notes = d.planNotes.map((n) => `<li>${escapeHtmlStrict(n)}</li>`).join('');
 	const imageNotes = (d.imageNotes ?? []).map((n) => `<li>${escapeHtmlStrict(n)}</li>`).join('');
@@ -403,13 +411,15 @@ export interface MainSheetData {
 	referenceLabel: string;
 	outcomeLabel: string;
 	automaticAreas: AutomaticAreas;
+	// Verdadeiro quando o mapa traz o contorno do desmatamento detectado; só então a legenda o menciona
+	detectedOutlineShown?: boolean;
 }
 
 // Carta principal (uma folha): mapa grande da referência com a AOI e o ponto de referência, localização no estado,
 // croqui de acesso, legenda, vértices, resultado da série, elaboração e identificação do responsável.
 export function buildMainSheet(common: SheetCommon, d: MainSheetData): string {
-	const damageBox = common.damage ? damageHighlightHtml(common.damage.areaHa) : detectedHighlightHtml(d.automaticAreas.suppression);
-	const automaticBox = automaticAreasBoxHtml(buildAutomaticAreaRows(d.automaticAreas));
+	const damageBox = common.damage ? damageHighlightHtml(common.damage.areaHa) : detectedHighlightHtml(d.automaticAreas.suppression, d.automaticAreas.unreviewedCount);
+	const automaticBox = automaticAreasBoxHtml(buildAutomaticAreaRows(d.automaticAreas), d.automaticAreas.unreviewedCount);
 	return chrome(
 		common,
 		`Carta-Imagem · ${common.title}`,
@@ -433,6 +443,7 @@ export function buildMainSheet(common: SheetCommon, d: MainSheetData): string {
 					<span><i class="sw" style="background:#fff;border:.45mm dashed ${LOT_COLOR}"></i>${LOT_LEGEND_LABEL}: ${formatAreaPtBr(common.aoiAreaHa, 4)} ha</span>`
 							: `<span><i class="sw" style="background:#fff;border:.5mm solid #E11D48"></i>Área de análise (AOI): ${formatAreaPtBr(common.aoiAreaHa, 4)} ha</span>`
 					}
+					${d.detectedOutlineShown ? `<span><i class="sw" style="background:#fff;border:.45mm dashed ${DETECTED_COLOR}"></i>${DETECTED_LEGEND_LABEL}</span>` : ''}
 					<span><i class="sw" style="background:${ROAD_COLOR}"></i>Estradas (mapa e croqui)</span>
 					<span><i class="sw" style="background:#fff;border:.45mm dashed #0F172A"></i>Limite municipal</span></div></div>
 				${damageBox}

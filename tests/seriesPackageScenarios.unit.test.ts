@@ -181,6 +181,43 @@ describe('pacote da série: cenários do orquestrador', () => {
 		expect(result.fileCount).toBeGreaterThan(10);
 	});
 
+	it('com marcação sem revisão, a carta avisa e o manifesto conta quantas estão confirmadas e quantas não', async () => {
+		const polygon = { type: 'Polygon', coordinates: [lotRing()] };
+		mocks.cartography.findCartographyRunBundle.mockImplementation(async (runId: string) =>
+			makeBundle(runId, {
+				activeFeatures: [
+					{ featureClass: 'deforestation', geomGeoJson: polygon, reviewStatus: 'auto_detected' },
+					{ featureClass: 'deforestation', geomGeoJson: polygon, reviewStatus: 'confirmed' },
+				],
+			}));
+
+		const result = await buildSeriesPackage('s1', OPTIONS);
+
+		expect(mocks.pdf.mock.calls[0]![0]).toContain('Detecção automática não revisada');
+		expect(result.manifest).toMatchObject({ featureReview: { activeFeatures: 4, confirmed: 2, notReviewed: 2 } });
+		// O desmatamento detectado também é desenhado no mapa principal, e a legenda o cita
+		expect(mocks.pdf.mock.calls[0]![0]).toContain('data-role="detected"');
+		expect(mocks.pdf.mock.calls[0]![0]).toContain('Desmatamento detectado (indicativo)');
+	});
+
+	it('sem nenhuma marcação de desmatamento, o mapa principal não desenha contorno nem a legenda o cita', async () => {
+		await buildSeriesPackage('s1', OPTIONS);
+
+		expect(mocks.pdf.mock.calls[0]![0]).not.toContain('data-role="detected"');
+	});
+
+	it('com tudo confirmado, a carta não traz o aviso de marcação sem revisão', async () => {
+		mocks.cartography.findCartographyRunBundle.mockImplementation(async (runId: string) =>
+			makeBundle(runId, {
+				activeFeatures: [{ featureClass: 'deforestation', geomGeoJson: { type: 'Polygon', coordinates: [lotRing()] }, reviewStatus: 'confirmed' }],
+			}));
+
+		const result = await buildSeriesPackage('s1', OPTIONS);
+
+		expect(mocks.pdf.mock.calls[0]![0]).not.toContain('Detecção automática não revisada');
+		expect(result.manifest).toMatchObject({ featureReview: { notReviewed: 0 } });
+	});
+
 	it('série sem cenas selecionadas fica sem o intervalo de anos na linha de imagens; execuções sem valores ficam com traço', async () => {
 		mocks.series.findDetailById.mockResolvedValue(detail({
 			epochs: [epoch(2022, { status: 'rejected', acquiredAt: null }), epoch(2023, { status: 'rejected', acquiredAt: null }), epoch(2024, { status: 'rejected', acquiredAt: null })],

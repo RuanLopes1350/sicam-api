@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
 		hasActiveForSeries: vi.fn(), create: vi.fn(), listBySeries: vi.fn(), findForDownload: vi.fn(),
 	},
 	seriesRepo: { findDetailById: vi.fn() },
+	runRepo: { countUnreviewedFeatures: vi.fn() },
 	caseRepo: { findEmissionFields: vi.fn(), findSpatialEnvelopeById: vi.fn() },
 	exportRepository: { findIssuerById: vi.fn() },
 	events: { enqueueSeriesExportJob: vi.fn() },
@@ -16,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 	buildSeriesPackage: vi.fn(),
 	cbers: { listOptions: vi.fn() },
 	emission: vi.fn(),
+	reviewed: vi.fn(),
 	withTransaction: vi.fn(),
 	logger: { warn: vi.fn() },
 }));
@@ -24,6 +26,7 @@ vi.mock('../src/config/dbConfig.js', () => ({ withTransaction: mocks.withTransac
 vi.mock('../src/config/loggerConfig.js', () => ({ logger: mocks.logger }));
 vi.mock('../src/repository/seriesExportRepository.js', () => ({ default: mocks.exportRepo }));
 vi.mock('../src/repository/seriesRepository.js', () => ({ default: mocks.seriesRepo }));
+vi.mock('../src/repository/runRepository.js', () => ({ default: mocks.runRepo }));
 vi.mock('../src/repository/caseRepository.js', () => ({ default: mocks.caseRepo }));
 vi.mock('../src/repository/exportRepository.js', () => ({ default: mocks.exportRepository }));
 vi.mock('../src/repository/runEventsRepository.js', () => ({ default: mocks.events }));
@@ -31,7 +34,7 @@ vi.mock('../src/repository/auditRepository.js', () => ({ default: mocks.audit })
 vi.mock('../src/repository/storageRepository.js', () => ({ storageRepository: mocks.storage }));
 vi.mock('../src/service/seriesPackageBuilder.js', () => ({ buildSeriesPackage: mocks.buildSeriesPackage }));
 vi.mock('../src/service/cbersImageService.js', () => ({ default: mocks.cbers, buildCbersFrameRequest: () => ({ fake: 'request' }) }));
-vi.mock('../src/utils/validation/emissionRules.js', () => ({ assertReadyForEmission: mocks.emission }));
+vi.mock('../src/utils/validation/emissionRules.js', () => ({ assertReadyForEmission: mocks.emission, assertDetectionsReviewed: mocks.reviewed }));
 vi.mock('../src/utils/geo/cartography/plateAnnex.js', () => ({
 	listPerimeterVertices: () => [{ e: 100, n: 200 }, { e: 300, n: 400 }],
 }));
@@ -43,7 +46,7 @@ const ctx = { correlationId: 'corr-1', ipAddress: '127.0.0.1', userAgent: 'teste
 
 const detail = (overrides: { seriesStatus?: string; runStatuses?: string[]; epochs?: unknown[] } = {}) => ({
 	series: { caseId: 'case-1', status: overrides.seriesStatus ?? 'ready', referenceYear: 2024 },
-	runs: (overrides.runStatuses ?? ['frozen', 'ready_for_review']).map((status) => ({ status })),
+	runs: (overrides.runStatuses ?? ['frozen', 'ready_for_review']).map((status, index) => ({ runId: `run-${index + 1}`, status })),
 	epochs: overrides.epochs ?? [],
 });
 
@@ -55,6 +58,7 @@ describe('serviço de exportação da série', () => {
 		service = new SeriesExportService();
 		mocks.seriesRepo.findDetailById.mockResolvedValue(detail());
 		mocks.caseRepo.findEmissionFields.mockResolvedValue({});
+		mocks.runRepo.countUnreviewedFeatures.mockResolvedValue(0);
 		mocks.exportRepo.hasActiveForSeries.mockResolvedValue(false);
 		mocks.exportRepo.create.mockResolvedValue({ id: EXPORT_ID, status: 'queued' });
 	});
@@ -80,6 +84,25 @@ describe('serviço de exportação da série', () => {
 
 			mocks.seriesRepo.findDetailById.mockResolvedValueOnce(detail({ runStatuses: [] }));
 			await expect(service.requestExport({ seriesId: SERIES_ID }, {}, actor, ctx)).rejects.toThrow('ainda não tem comparações concluídas');
+		});
+
+		it('conta as marcações sem revisão de todas as comparações e repassa a decisão do analista', async () => {
+			mocks.runRepo.countUnreviewedFeatures.mockResolvedValue(3);
+
+			await service.requestExport({ seriesId: SERIES_ID }, { acknowledgeUnreviewed: true }, actor, ctx);
+
+			expect(mocks.runRepo.countUnreviewedFeatures).toHaveBeenCalledWith(['run-1', 'run-2']);
+			expect(mocks.reviewed).toHaveBeenCalledWith(3, true);
+		});
+
+		it('não cria o pedido quando a regra de revisão recusa', async () => {
+			mocks.reviewed.mockImplementation(() => {
+				throw new Error('marcações sem revisão');
+			});
+
+			await expect(service.requestExport({ seriesId: SERIES_ID }, {}, actor, ctx)).rejects.toThrow('marcações sem revisão');
+			expect(mocks.reviewed).toHaveBeenCalledWith(0, false);
+			expect(mocks.exportRepo.create).not.toHaveBeenCalled();
 		});
 
 		it('recusa quando já existe exportação ativa', async () => {

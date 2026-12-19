@@ -9,6 +9,20 @@ export const AUTOMATIC_AREAS_TITLE = 'Análise automática por satélite (indica
 export const AUTOMATIC_AREAS_NOTE =
 	'Valores calculados por sensoriamento remoto; medem períodos e recortes diferentes da área delimitada.';
 export const SUPPORT_MATERIAL_NOTE = 'Material de apoio';
+export const UNREVIEWED_TITLE = 'Detecção automática não revisada';
+
+// Quantas marcações do sistema ninguém confirmou nem descartou ainda (o analista pode emitir assim, de propósito)
+export function countFeaturesNotReviewed(features: ReadonlyArray<{ reviewStatus: string }>): number {
+	return features.filter((feature) => feature.reviewStatus === 'auto_detected').length;
+}
+
+// Aviso que a carta mostra quando há marcação sem revisão. Sem nenhuma, não mostra nada.
+export function unreviewedNoticeHtml(unreviewedCount: number): string {
+	if (unreviewedCount <= 0) {
+		return '';
+	}
+	return `<div class="auto-note unreviewed-note"><strong>${UNREVIEWED_TITLE}:</strong> ${unreviewedCount} marcação(ões) não foram confirmadas por um analista. Os valores são indicativos.</div>`;
+}
 
 export interface AutomaticAreas {
 	// Datas já no formato dd/mm/aaaa
@@ -18,6 +32,8 @@ export interface AutomaticAreas {
 	anchor: { year: number; imageDate: string; consolidatedHa: number; afterCutoffHa: number } | null;
 	// Resultado da regra temporal (série "história anual")
 	history?: { sinceYear: number; suppressedHa: number; regrowthHa: number } | null;
+	// Marcações automáticas sem revisão nas comparações da série; maior que zero faz a carta avisar
+	unreviewedCount?: number;
 }
 
 // Converte "aaaa-mm-dd" (ou uma data ISO completa) para "dd/mm/aaaa"
@@ -71,17 +87,17 @@ export const DETECTED_HIGHLIGHT_TITLE = 'Desmatamento detectado (indicativo)';
 export const DETECTED_HIGHLIGHT_NOTE = 'Detectado automaticamente por satélite; confirmar na revisão do analista.';
 
 // Destaque usado quando não há dano delimitado: a floresta suprimida que a série detectou, com o período das imagens
-export function detectedHighlightHtml(suppression: AutomaticAreas['suppression']): string {
+export function detectedHighlightHtml(suppression: AutomaticAreas['suppression'], unreviewedCount = 0): string {
 	if (!suppression) {
 		return '';
 	}
 	const period = `${suppression.fromDate} a ${suppression.toDate}`;
-	return `<div class="box detected-highlight"><h4>${DETECTED_HIGHLIGHT_TITLE}</h4><div class="damage-area">${formatAreaPtBr(suppression.areaHa, 4)} ha</div><div class="auto-note">Floresta suprimida entre ${escapeHtmlStrict(period)}. ${DETECTED_HIGHLIGHT_NOTE}</div></div>`;
+	return `<div class="box detected-highlight"><h4>${DETECTED_HIGHLIGHT_TITLE}</h4><div class="damage-area">${formatAreaPtBr(suppression.areaHa, 4)} ha</div><div class="auto-note">Floresta suprimida entre ${escapeHtmlStrict(period)}. ${DETECTED_HIGHLIGHT_NOTE}</div>${unreviewedNoticeHtml(unreviewedCount)}</div>`;
 }
 
-export function automaticAreasBoxHtml(rows: ReadonlyArray<[string, string]>): string {
+export function automaticAreasBoxHtml(rows: ReadonlyArray<[string, string]>, unreviewedCount = 0): string {
 	const tableRows = rows
 		.map(([label, value]) => `<tr><td>${escapeHtmlStrict(label)}</td><td>${escapeHtmlStrict(value)}</td></tr>`)
 		.join('');
-	return `<div class="box"><h4>${AUTOMATIC_AREAS_TITLE}</h4><table class="kv auto">${tableRows}</table><div class="auto-note">${AUTOMATIC_AREAS_NOTE}</div></div>`;
+	return `<div class="box"><h4>${AUTOMATIC_AREAS_TITLE}</h4><table class="kv auto">${tableRows}</table><div class="auto-note">${AUTOMATIC_AREAS_NOTE}</div>${unreviewedNoticeHtml(unreviewedCount)}</div>`;
 }

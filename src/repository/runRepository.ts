@@ -849,6 +849,36 @@ export class RunRepository {
 		}
 	}
 
+	// Conta as marcações automáticas que ninguém confirmou nem descartou ainda, nas execuções dadas
+	async countUnreviewedFeatures(runIds: readonly string[], db: DbExecutor = getDb()): Promise<number> {
+		if (runIds.length === 0) {
+			return 0;
+		}
+		try {
+			const [row] = await db
+				.select({ total: sql<number>`count(*)::int` })
+				.from(detectedFeatures)
+				.where(and(inArray(detectedFeatures.runId, [...runIds]), eq(detectedFeatures.reviewStatus, 'auto_detected')));
+			return row?.total ?? 0;
+		} catch (error) {
+			throw parseDatabaseError(error, 'RunRepository.countUnreviewedFeatures');
+		}
+	}
+
+	// Confirma de uma vez todas as marcações automáticas da execução e devolve os ids confirmados
+	async confirmUnreviewedFeatures(runId: string, reviewerId: string, tx: DbExecutor): Promise<string[]> {
+		try {
+			const rows = await tx
+				.update(detectedFeatures)
+				.set({ reviewStatus: 'confirmed', reviewedBy: reviewerId, reviewedAt: new Date() })
+				.where(and(eq(detectedFeatures.runId, runId), eq(detectedFeatures.reviewStatus, 'auto_detected')))
+				.returning({ id: detectedFeatures.id });
+			return rows.map((row) => row.id);
+		} catch (error) {
+			throw parseDatabaseError(error, 'RunRepository.confirmUnreviewedFeatures');
+		}
+	}
+
 	// Confere o polígono ajustado antes de gravar: precisa ser válido e tocar o lote do caso
 	async evaluateFeatureGeometry(runId: string, geomGeoJson: string, tx: DbExecutor) {
 		try {

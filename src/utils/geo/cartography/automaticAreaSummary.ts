@@ -38,12 +38,24 @@ function firstSuppression(plan: PlanForSummary, dateOfYear: (year: number) => st
 	};
 }
 
-// A supressão mostrada é a do período em que o desmate foi localizado; sem esse período, a comparação mais recente
-function pickSuppression(plan: PlanForSummary | null | undefined, comparisons: readonly ComparisonForSummary[]) {
+// A comparação do destaque é a do período em que o desmate foi localizado; sem esse período, a mais recente.
+// O número do destaque e o contorno desenhado no mapa usam esta mesma escolha, para sempre combinarem.
+// Na história anual (regra temporal) não há plano de reserva: sem o período do desmate, não há comparação.
+export function pickSuppressedComparison<T extends { fromYear: number; toYear: number }>(
+	plan: PlanForSummary | null | undefined,
+	comparisons: readonly T[],
+): T | undefined {
 	const clearingPeriod = comparisons.find(
 		(comparison) => comparison.fromYear === plan?.forestYear && comparison.toYear === plan?.clearingYear,
 	);
-	const chosen = clearingPeriod ?? comparisons[comparisons.length - 1];
+	if (plan?.temporal) {
+		return clearingPeriod;
+	}
+	return clearingPeriod ?? comparisons[comparisons.length - 1];
+}
+
+function pickSuppression(plan: PlanForSummary | null | undefined, comparisons: readonly ComparisonForSummary[]) {
+	const chosen = pickSuppressedComparison(plan, comparisons);
 
 	if (!chosen || chosen.deforestationHa == null) {
 		return null;
@@ -59,14 +71,17 @@ export function summarizeAutomaticAreas(input: {
 	comparisons: readonly ComparisonForSummary[];
 	// Data da imagem de um ano, já formatada
 	dateOfYear?: (year: number) => string;
+	// Marcações automáticas sem revisão (opcional; sem o dado, a carta não avisa nada)
+	unreviewedCount?: number;
 }): AutomaticAreas {
-	const { plan, referenceDate, lotAreaHa, comparisons, dateOfYear = String } = input;
+	const { plan, referenceDate, lotAreaHa, comparisons, dateOfYear = String, unreviewedCount = 0 } = input;
 	const temporal = plan?.temporal;
 	const percent = plan?.clearedAreaPct;
 	const anchor = plan?.anchor;
 
 	return {
 		referenceDate,
+		unreviewedCount,
 		clearedNow: percent == null ? null : { areaHa: (percent / 100) * lotAreaHa, percentOfLot: percent },
 		suppression: temporal ? firstSuppression(plan!, dateOfYear) : pickSuppression(plan, comparisons),
 		history: temporal

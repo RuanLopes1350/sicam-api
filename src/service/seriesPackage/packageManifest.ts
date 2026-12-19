@@ -1,5 +1,6 @@
 // Passo 5: manifesto do pacote (00_manifesto_serie.json): o que há dentro, hashes SHA-256 e custo de geração.
 import type { SceneFrame } from '../../utils/geo/cartography/seriesImages.js';
+import { countFeaturesNotReviewed } from '../../utils/geo/cartography/areaStatements.js';
 import { sha256 } from '../seriesPackageFormat.js';
 import type { FocusMode } from './sceneImages.js';
 import type { LoadedSeries, PackageFile } from './packageTypes.js';
@@ -18,6 +19,13 @@ export interface ManifestInput {
 	files: PackageFile[];
 	sheetCount: number;
 	timings: { loadMs: number; imagesMs: number; renderMs: number };
+}
+
+// Quantas marcações automáticas das comparações estão confirmadas e quantas ainda não foram revisadas
+function reviewSummary(data: LoadedSeries) {
+	const features = data.comparisons.flatMap((comparison) => comparison.bundle.activeFeatures);
+	const notReviewed = countFeaturesNotReviewed(features);
+	return { activeFeatures: features.length, confirmed: features.length - notReviewed, notReviewed };
 }
 
 export function buildManifest(input: ManifestInput): Record<string, unknown> {
@@ -55,6 +63,8 @@ export function buildManifest(input: ManifestInput): Record<string, unknown> {
 			frame: { bboxUtm: frame.bboxUtm, widthPx: frame.widthPx, heightPx: frame.heightPx, upscaleOverNative10m: frame.upscale, focus: input.focus },
 			sheets: { paper: 'A4 paisagem', scale: input.scaleDenominator, pngScale: input.pngScale },
 		},
+		// Revisão das marcações automáticas no momento da emissão (não revisadas aparecem também na carta)
+		featureReview: reviewSummary(data),
 		fingerprintSha256: input.fingerprint,
 		pdf: { path: '01_serie_relatorio.pdf', sha256: input.pdf.sha256, sizeBytes: input.pdf.sizeBytes },
 		files: files.map((file) => ({ path: file.path, mimeType: file.mimeType, sizeBytes: file.buffer.byteLength, sha256: sha256(file.buffer) })),

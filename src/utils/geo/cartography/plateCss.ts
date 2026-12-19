@@ -181,6 +181,7 @@ export function buildPlateCss(layout: LockedCartographicFrame['layout'], isA3: b
     .lot-line, .auto-title { font-size: ${px(6.6)}pt; margin-bottom: 0.4mm; }
     .auto-title { font-weight: 700; }
     .auto-note { font-size: ${px(5.6)}pt; color: #475569; margin-top: 0.4mm; line-height: 1.15; }
+    .unreviewed-note { color: #92400e; }
     .swatch-damage { background: #FFFFFF; border: 0.55mm solid ${DAMAGE_COLOR}; }
     .swatch-lot { background: #FFFFFF; border: 0.45mm dashed ${LOT_COLOR}; }
     .swatch.swatch-ref { width: ${isA3 ? '3.0mm' : '2.2mm'}; margin: 0 ${isA3 ? '1.25mm' : '0.9mm'}; border-radius: 50%; background: ${REFERENCE_COLOR}; }

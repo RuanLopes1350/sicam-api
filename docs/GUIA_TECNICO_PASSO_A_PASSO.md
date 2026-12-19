@@ -275,6 +275,17 @@ curl -s -X PATCH "http://localhost:3333/api/v1/runs/$RUN_ID/features/$FEATURE_ID
 
 A transação recalcula no PostGIS os totais consolidados (`deforestationHa`, `degradationHa`, `regrowthHa`, `activeFeatureCount`, `dismissedFeatureCount`) ignorando feições `dismissed_noise`, e grava evento de auditoria.
 
+- **Confirmar todas as marcações de uma vez (`analyst` apenas):**
+
+```bash
+curl -s -X POST "http://localhost:3333/api/v1/runs/$RUN_ID/features/confirm-all" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Muda de `auto_detected` para `confirmed` todas as marcações da execução que ninguém revisou, grava quem confirmou e quando, e registra um evento `feature_reviewed` por marcação (com `confirmedInBulk: true`). Resposta: `{ "runId": "...", "confirmedCount": 3 }`. Execução congelada ou fora de revisão responde 409.
+
+**Revisão antes de emitir.** O sistema propõe e uma pessoa decide. Se ainda houver marcação `auto_detected` (nas comparações da série, somadas), o pedido de emissão é recusado com `422 ERR_EMISSION_BLOCKED` e `invalidParams` com o motivo `FEATURES_NOT_REVIEWED` (a quantidade vai em `meta.unreviewedCount`). Há dois caminhos: confirmar (ou descartar) as marcações, ou mandar `"acknowledgeUnreviewed": true` no corpo do pedido. No segundo caso a carta sai com o aviso "Detecção automática não revisada", o manifesto traz `featureReview` (série) ou o `reviewStatus` de cada feição (execução avulsa), e a auditoria `export_requested` registra `unreviewedFeatureCount` e `acknowledgedUnreviewed`.
+
 ### 6.8 Emitir Carta-Imagem 300 DPI + Pacote Técnico `.zip` (`FROZEN`)
 
 ```bash

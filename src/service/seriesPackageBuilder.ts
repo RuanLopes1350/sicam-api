@@ -73,8 +73,20 @@ function anchorImageNotes(anchors: ReadonlyArray<{ year: number; rgbStorageKey?:
 		.map((anchor) => `${anchor.year}: imagem Landsat de 30 m não exibida (resolução insuficiente para ver o lote); o resultado da âncora segue no quadro de áreas.`);
 }
 
+// Roda um passo e guarda quanto ele levou
+async function timed<T>(steps: Record<string, number>, name: string, work: () => Promise<T>): Promise<T> {
+	const started = Date.now();
+	try {
+		return await work();
+	} finally {
+		steps[name] = Date.now() - started;
+	}
+}
+
 export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOptions): Promise<SeriesPackageResult> {
 	const timings = { start: Date.now(), load: 0, images: 0, render: 0, zip: 0 };
+	// Duração de cada passo grande, registrada no log para achar onde o pacote demora
+	const steps: Record<string, number> = {};
 	const memory = startPeakMemorySampler();
 	try {
 		const emittedAt = opts.emittedAt ?? new Date();
@@ -96,29 +108,29 @@ export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOp
 		// 2. Imagens avulsas (PNG + world file)
 		await progress(25, 'Gerando imagens PNG (cena limpa, máscara da AOI, marcações do NDVI)');
 		const imagesStart = Date.now();
-		const images = await renderSceneImages(data, { upscale, focus }, files);
+		const images = await timed(steps, 'imagensAvulsasMs', () => renderSceneImages(data, { upscale, focus }, files));
 		await progress(40, 'Baixando imagens de alta resolução ano a ano');
-		const highRes = await addHighResolutionImages(data, images, files, useHighRes, lockedFrame.mapBboxUtm);
+		const highRes = await timed(steps, 'altaResolucaoMs', () => addHighResolutionImages(data, images, files, useHighRes, lockedFrame.mapBboxUtm));
 		if (images.requireSharp && images.sharpByYear.size === 0) {
 			throw new DomainError(
 				'ERR_EMISSION_BLOCKED',
 				'Nenhum ano da série tem imagem de 2 m limpa sobre o lote (nuvem ou cena que não cobre a área). A carta não é emitida com imagem borrada.',
 			);
 		}
-		await addComparisonMarkings(data, images, files);
+		await timed(steps, 'marcacoesMs', () => addComparisonMarkings(data, images, files));
 		timings.images = Date.now() - imagesStart;
 
 		// 3. Pranchas do PDF, numa única passada do Chromium
 		await progress(55, 'Renderizando pranchas de verificação e PDF da série');
 		const renderStart = Date.now();
 		const fingerprint = computeFingerprint(data);
-		const commonWithInset = await buildSheetCommons({ data, lockedFrame, fingerprint, issuer: opts.issuer, emittedAt, sharpByYear: images.sharpByYear });
+		const commonWithInset = await timed(steps, 'comunsDasPranchasMs', () => buildSheetCommons({ data, lockedFrame, fingerprint, issuer: opts.issuer, emittedAt, sharpByYear: images.sharpByYear }));
 		const anchors = listAnchors(series.planSummary);
 		const imageNotes = [...highRes.notes, ...anchorImageNotes(anchors, images.requireSharp)];
 		const outcomeLabel = planOutcomeLabel(series.planSummary);
 		const automaticAreas = buildAutomaticAreas(data);
 
-		const panels = await buildTemporalPanels(data, images, anchors, focus, files);
+		const panels = await timed(steps, 'paineisTemporaisMs', () => buildTemporalPanels(data, images, anchors, focus, files));
 		// A segunda página da carta traz o quadro com 6 datas; os demais anos ficam nas folhas individuais
 		const frameYears = pickTemporalYears(
 			panels.items.map((item) => item.year),
@@ -132,28 +144,30 @@ export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOp
 
 		const sheets: Sheet[] = [];
 		sheets.push(
-			await buildMainSheetEntry({
-				data,
-				images,
-				panels,
-				common: commonWithInset(70, 44),
-				automaticAreas,
-				outcomeLabel,
-				mainImageChoice: opts.mainImage ?? 'auto',
-				files,
-			}),
+			await timed(steps, 'pranchaPrincipalMs', () =>
+				buildMainSheetEntry({
+					data,
+					images,
+					panels,
+					common: commonWithInset(70, 44),
+					automaticAreas,
+					outcomeLabel,
+					mainImageChoice: opts.mainImage ?? 'auto',
+					files,
+				}),
+			),
 		);
 		temporalHtml.forEach((html, index) => {
 			sheets.push({ html, pngPath: `analise_temporal/analise_temporal_${String(index + 1).padStart(2, '0')}.png` });
 		});
 		sheets.push(buildSummarySheetEntry(data, commonWithInset(112, 56), automaticAreas, outcomeLabel, imageNotes));
-		sheets.push(...(await buildVerificationSheets(data, images, commonWithInset(128, 50), lockedFrame)));
+		sheets.push(...(await timed(steps, 'pranchasDeVerificacaoMs', () => buildVerificationSheets(data, images, commonWithInset(128, 50), lockedFrame))));
 		// Anexo com identificação e todos os vértices (as pranchas listam só os primeiros)
 		buildPlateAnnexPages({ bundle: first, paperFormat: 'A4', fingerprint, issueLabel: `Série #${series.seriesNumber}` }).forEach((html, index) => {
 			sheets.push({ html, pngPath: `anexo_vertices/anexo_${String(index + 1).padStart(2, '0')}.png` });
 		});
 
-		const rendered = await renderSheetsToPdfAndPngs(wrapSheetsHtml(sheets.map((sheet) => sheet.html)), sheets.length, 'A4', pngScale);
+		const rendered = await timed(steps, 'chromiumMs', () => renderSheetsToPdfAndPngs(wrapSheetsHtml(sheets.map((sheet) => sheet.html)), sheets.length, 'A4', pngScale));
 		rendered.sheetPngs.forEach((png, index) => {
 			const pngPath = sheets[index]?.pngPath;
 			if (pngPath) files.add(pngPath, png);
@@ -183,13 +197,13 @@ export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOp
 			...files.files.map((file) => ({ path: file.path, buffer: file.buffer })),
 			{ path: '00_manifesto_serie.json', buffer: Buffer.from(JSON.stringify(manifest, null, 2)) },
 		];
-		const { zipBuffer, zipSha256 } = await buildDeterministicZipBuffer(zipEntries, emittedAt);
+		const { zipBuffer, zipSha256 } = await timed(steps, 'zipMs', () => buildDeterministicZipBuffer(zipEntries, emittedAt));
 		timings.zip = Date.now() - zipStart;
 		await progress(100, 'Pacote da série concluído');
 
 		(manifest.cost as Record<string, unknown>).zipMs = timings.zip;
 		logger.info(
-			{ seriesId, totalMs: Date.now() - timings.start, ...timings, zipBytes: zipBuffer.byteLength, pdfBytes: rendered.pdfBuffer.byteLength, files: zipEntries.length },
+			{ seriesId, totalMs: Date.now() - timings.start, ...timings, steps, zipBytes: zipBuffer.byteLength, pdfBytes: rendered.pdfBuffer.byteLength, files: zipEntries.length },
 			'Pacote da série gerado.',
 		);
 		return {

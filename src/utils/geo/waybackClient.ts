@@ -437,7 +437,41 @@ export async function discoverLocalWaybackVintages(params: {
 	return result;
 }
 
-// Seleciona automaticamente o melhor par histórico (T0 < T1) alinhado às datas da análise Sentinel-2.
+// Data da imagem (captura) de uma safra. A data de publicação só entra se a de captura não for uma data válida.
+// Atenção: publicação e captura são coisas diferentes. Uma safra publicada em 2023 pode ter sido fotografada em 2021.
+function captureMs(vintage: WaybackVintageItem): number {
+	const ms = Date.parse(vintage.effectiveDate);
+	return Number.isFinite(ms) ? ms : Date.parse(vintage.releaseDate);
+}
+
+// A safra fotografada mais perto da data da análise, mas só entre as fotografadas NO MESMO ANO dessa data.
+// Se não houver foto daquele ano, devolve null: a revisão nunca mostra outro ano no lugar do pedido
+// (comparar 2021 com 2022 e receber uma foto de 2020 enganaria quem revisa).
+function nearestVintageInSameYear(
+	vintages: readonly WaybackVintageItem[],
+	targetDate: Date,
+): WaybackVintageItem | null {
+	const targetYear = targetDate.getUTCFullYear();
+	let best: WaybackVintageItem | null = null;
+	let bestDistanceMs = Number.POSITIVE_INFINITY;
+	for (const candidate of vintages) {
+		const candidateMs = captureMs(candidate);
+		if (new Date(candidateMs).getUTCFullYear() !== targetYear) {
+			continue;
+		}
+		const distanceMs = Math.abs(candidateMs - targetDate.getTime());
+		// Empate na data da foto: vale a publicação mais recente
+		const winsTie = best !== null && distanceMs === bestDistanceMs && candidate.releaseDate > best.releaseDate;
+		if (distanceMs < bestDistanceMs || winsTie) {
+			best = candidate;
+			bestDistanceMs = distanceMs;
+		}
+	}
+	return best;
+}
+
+// Escolhe o par histórico (T0 antes de T1) alinhado às datas da análise Sentinel-2.
+// Cada lado só aceita fotos do ano da sua data; um lado sem foto daquele ano vem null.
 export function selectBestWaybackPair(
 	vintages: readonly WaybackVintageItem[],
 	t0Date: Date,
@@ -446,56 +480,9 @@ export function selectBestWaybackPair(
 	selectedT0: WaybackVintageItem | null;
 	selectedT1: WaybackVintageItem | null;
 } {
-	if (vintages.length === 0) {
-		return { selectedT0: null, selectedT1: null };
-	}
-
-	const t0Ms = t0Date.getTime();
-	const t1Ms = t1Date.getTime();
-
-	const parseEffectiveMs = (v: WaybackVintageItem): number => {
-		const ms = Date.parse(v.effectiveDate);
-		return Number.isFinite(ms) ? ms : Date.parse(v.releaseDate);
-	};
-
-	// Escolhe T1 pela menor distância absoluta em relação à data-alvo Sentinel-2 (empate favorece mais recente)
-	let selectedT1 = vintages[0]!;
-	let bestT1Dist = Math.abs(parseEffectiveMs(selectedT1) - t1Ms);
-	for (const candidate of vintages.slice(1)) {
-		const dist = Math.abs(parseEffectiveMs(candidate) - t1Ms);
-		if (
-			dist < bestT1Dist ||
-			(dist === bestT1Dist && candidate.releaseDate > selectedT1.releaseDate)
-		) {
-			bestT1Dist = dist;
-			selectedT1 = candidate;
-		}
-	}
-
-	if (vintages.length === 1) {
-		return { selectedT0: selectedT1, selectedT1 };
-	}
-
-	const earlier = vintages.filter((v) => v.releaseDate < selectedT1.releaseDate);
-	const others = vintages.filter((v) => v.releaseNum !== selectedT1.releaseNum);
-	const marginMs = t0Ms + 120 * 86_400_000;
-	const withinT0Margin = earlier.filter((v) => parseEffectiveMs(v) <= marginMs);
-
-	const t0Pool =
-		withinT0Margin.length > 0 ? withinT0Margin : earlier.length > 0 ? earlier : others;
-
-	let selectedT0 = t0Pool[0]!;
-	let bestT0Dist = Math.abs(parseEffectiveMs(selectedT0) - t0Ms);
-	for (const candidate of t0Pool.slice(1)) {
-		const dist = Math.abs(parseEffectiveMs(candidate) - t0Ms);
-		if (
-			dist < bestT0Dist ||
-			(dist === bestT0Dist && candidate.releaseDate < selectedT0.releaseDate)
-		) {
-			bestT0Dist = dist;
-			selectedT0 = candidate;
-		}
-	}
-
+	const selectedT1 = nearestVintageInSameYear(vintages, t1Date);
+	// O T0 precisa ter sido fotografado antes do T1 escolhido
+	const earlierThanT1 = selectedT1 ? vintages.filter((v) => captureMs(v) < captureMs(selectedT1)) : vintages;
+	const selectedT0 = nearestVintageInSameYear(earlierThanT1, t0Date);
 	return { selectedT0, selectedT1 };
 }

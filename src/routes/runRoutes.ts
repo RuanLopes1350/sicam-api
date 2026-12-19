@@ -8,6 +8,7 @@ import {
 	CreateRunAcceptedResponseSchema,
 	CreateRunBodySchema,
 	CreateRunHeadersSchema,
+	ConfirmAllFeaturesResponseSchema,
 	ListRunFeaturesQuerySchema,
 	ReviewFeatureBodySchema,
 	AdjustFeatureGeometryBodySchema,
@@ -139,6 +140,27 @@ export const runRoutes: FastifyPluginAsyncZod = async (app) => {
 			},
 		},
 		runController.reviewFeature.bind(runController),
+	);
+
+	app.post(
+		'/runs/:runId/features/confirm-all',
+		{
+			config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+			preHandler: [requireAuth(['analyst'])],
+			schema: {
+				tags: ['Runs'],
+				summary: 'Confirma de uma vez todas as marcações automáticas ainda sem revisão da execução',
+				params: RunIdParamsSchema,
+				response: {
+					200: ConfirmAllFeaturesResponseSchema,
+					401: ProblemDetailsSchema,
+					403: ProblemDetailsSchema,
+					404: ProblemDetailsSchema,
+					409: ProblemDetailsSchema,
+				},
+			},
+		},
+		runController.confirmAllFeatures.bind(runController),
 	);
 
 	app.put(

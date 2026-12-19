@@ -13,6 +13,7 @@ import {
 	type RadiometricCalibration,
 	resolveBandAsset,
 	resolveOpticalRadiometry,
+	type SwirBandName,
 } from './radiometry.js';
 
 export interface TileRadiometryAudit {
@@ -34,6 +35,9 @@ export interface CanonicalSceneBands {
 	green: Float32Array;
 	red: Float32Array;
 	nir: Float32Array;
+	// Infravermelho de ondas curtas (20 m, repetido nos pixels de 10 m). Só existe quando a leitura pediu `withSwir`.
+	swir1?: Float32Array;
+	swir2?: Float32Array;
 	scl: Uint8Array;
 	radiometryAudit: TileRadiometryAudit[];
 	tileReports: TileReadReport[];
@@ -193,16 +197,21 @@ interface SceneArrays {
 	green: Float32Array;
 	red: Float32Array;
 	nir: Float32Array;
+	// Nulo quando as bandas SWIR não foram pedidas
+	swir: { swir1: Float32Array; swir2: Float32Array } | null;
 	scl: Uint8Array;
 	qualityRank: Uint8Array;
 }
 
-function createEmptySceneArrays(pixelCount: number): SceneArrays {
+function createEmptySceneArrays(pixelCount: number, withSwir: boolean): SceneArrays {
 	return {
 		blue: new Float32Array(pixelCount).fill(Number.NaN),
 		green: new Float32Array(pixelCount).fill(Number.NaN),
 		red: new Float32Array(pixelCount).fill(Number.NaN),
 		nir: new Float32Array(pixelCount).fill(Number.NaN),
+		swir: withSwir
+			? { swir1: new Float32Array(pixelCount).fill(Number.NaN), swir2: new Float32Array(pixelCount).fill(Number.NaN) }
+			: null,
 		scl: new Uint8Array(pixelCount).fill(0),
 		qualityRank: new Uint8Array(pixelCount),
 	};
@@ -217,6 +226,12 @@ interface TileWindows {
 	green: SampledRasterWindow | null;
 	red: SampledRasterWindow;
 	nir: SampledRasterWindow;
+	// Nulo quando as bandas SWIR não foram pedidas
+	swir: {
+		swir1: SampledRasterWindow;
+		swir2: SampledRasterWindow;
+		calibrations: Record<SwirBandName, RadiometricCalibration>;
+	} | null;
 	tileCrs: string;
 }
 
@@ -227,6 +242,7 @@ interface TileReadContext {
 	boundaryPointsUtm: ReadonlyArray<[number, number]>;
 	safeFetchOptions: SafeFetchOptions;
 	needsVisible: boolean;
+	withSwir: boolean;
 }
 
 // Lê as janelas de um tile. Começa pela SCL: se ela não cruza a grade, nem baixa as bandas ópticas.
@@ -235,7 +251,7 @@ async function readTileWindows(
 	item: StacItemRaw,
 	ctx: TileReadContext,
 ): Promise<{ windows: TileWindows } | { status: 'outside_window' | 'optical_unreadable' }> {
-	const { grid, provider, utmCrs, boundaryPointsUtm, safeFetchOptions, needsVisible } = ctx;
+	const { grid, provider, utmCrs, boundaryPointsUtm, safeFetchOptions, needsVisible, withSwir } = ctx;
 	const readBand = (href: string): Promise<BandRead> =>
 		readBandWindow({
 			href,
@@ -247,13 +263,16 @@ async function readTileWindows(
 			safeFetchOptions,
 		});
 
-	// Resolve os cinco assets antes de ler qualquer coisa: item sem algum deles falha logo, como read_error
+	// Resolve os assets antes de ler qualquer coisa: item sem algum deles falha logo, como read_error.
+	// Os assets de SWIR só são exigidos quando o chamador pediu essas bandas.
 	const assets = {
 		scl: resolveBandAsset(item, provider, 'SCL'),
 		blue: resolveBandAsset(item, provider, 'BLUE'),
 		green: resolveBandAsset(item, provider, 'GREEN'),
 		red: resolveBandAsset(item, provider, 'RED'),
 		nir: resolveBandAsset(item, provider, 'NIR'),
+		swir1: withSwir ? resolveBandAsset(item, provider, 'SWIR1') : null,
+		swir2: withSwir ? resolveBandAsset(item, provider, 'SWIR2') : null,
 	};
 
 	const sclRead = await readBand(assets.scl.href);
@@ -273,6 +292,26 @@ async function readTileWindows(
 		return { status: 'optical_unreadable' };
 	}
 
+	// As duas bandas SWIR vêm depois das outras quatro, para manter o limite de leituras paralelas
+	const [swir1Read, swir2Read] = await Promise.all([
+		assets.swir1 ? readBand(assets.swir1.href) : Promise.resolve(null),
+		assets.swir2 ? readBand(assets.swir2.href) : Promise.resolve(null),
+	]);
+	if (withSwir && (!swir1Read || !swir2Read)) {
+		return { status: 'optical_unreadable' };
+	}
+	const swir =
+		swir1Read && swir2Read
+			? {
+					swir1: swir1Read.sampled,
+					swir2: swir2Read.sampled,
+					calibrations: {
+						SWIR1: resolveOpticalRadiometry(item, provider, 'SWIR1'),
+						SWIR2: resolveOpticalRadiometry(item, provider, 'SWIR2'),
+					},
+				}
+			: null;
+
 	return {
 		windows: {
 			scl: sclRead.sampled,
@@ -280,6 +319,7 @@ async function readTileWindows(
 			green: greenRead?.sampled ?? null,
 			red: redRead.sampled,
 			nir: nirRead.sampled,
+			swir,
 			tileCrs: redRead.tileCrs,
 		},
 	};
@@ -342,6 +382,12 @@ function mosaicTileIntoScene(
 				scene.green[idx] = boaGreen;
 				scene.red[idx] = boaRed;
 				scene.nir[idx] = boaNir;
+				// O SWIR acompanha o pixel escolhido: vem do mesmo tile e passa pela mesma regra de qualidade
+				if (scene.swir && windows.swir) {
+					const { swir1, swir2, calibrations: swirCalibrations } = windows.swir;
+					scene.swir.swir1[idx] = dnToBoaReflectance(sampleNearestValue(swir1, tx, ty), swirCalibrations.SWIR1);
+					scene.swir.swir2[idx] = dnToBoaReflectance(sampleNearestValue(swir2, tx, ty), swirCalibrations.SWIR2);
+				}
 			}
 		}
 	}
@@ -356,6 +402,8 @@ export async function readCanonicalSceneBands(params: {
 	safeFetchOptions?: SafeFetchOptions;
 	// 'red_nir': lê só RED, NIR e SCL (suficiente para NDVI; ~40% menos requisições). BLUE/GREEN ficam NaN.
 	opticalBands?: 'all' | 'red_nir';
+	// true: lê também o SWIR (B11 e B12, 20 m). Fica desligado na análise normal; só o treino do modelo usa.
+	withSwir?: boolean;
 }): Promise<CanonicalSceneBands> {
 	const { grid, provider, items } = params;
 	const ctx: TileReadContext = {
@@ -365,9 +413,10 @@ export async function readCanonicalSceneBands(params: {
 		boundaryPointsUtm: gridBoundaryPointsUtm(grid),
 		safeFetchOptions: { timeoutMs: 25_000, ...params.safeFetchOptions },
 		needsVisible: (params.opticalBands ?? 'all') === 'all',
+		withSwir: params.withSwir === true,
 	};
 
-	const scene = createEmptySceneArrays(grid.pixelCount);
+	const scene = createEmptySceneArrays(grid.pixelCount, ctx.withSwir);
 	const radiometryAudit: TileRadiometryAudit[] = [];
 	const tileReports: TileReadReport[] = [];
 
@@ -403,6 +452,8 @@ export async function readCanonicalSceneBands(params: {
 		green: scene.green,
 		red: scene.red,
 		nir: scene.nir,
+		// As chaves de SWIR só existem no resultado quando foram pedidas (os testes e o resto do código não as veem)
+		...scene.swir,
 		scl: scene.scl,
 		radiometryAudit,
 		tileReports,

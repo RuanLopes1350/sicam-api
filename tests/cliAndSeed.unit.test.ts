@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ALL_BRAZILIAN_UFS, expandUfArg, importUfs, parseUfArg } from '../src/scripts/ibgeImport.js';
 import territoryService from '../src/service/territoryService.js';
-import { runSeed } from '../src/seeds/seedOperators.js';
+import { buildSeedOperators, runSeed } from '../src/seeds/seedOperators.js';
 import userRepository from '../src/repository/userRepository.js';
 import auditService from '../src/service/auditService.js';
 
@@ -47,5 +47,30 @@ describe('operadores iniciais (seed)', () => {
 
 		expect(userRepository.create).toHaveBeenCalledTimes(2);
 		expect(auditService.record).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('operadores iniciais em produção', () => {
+	const production = { NODE_ENV: 'production', SEED_ADMIN_EMAIL: ' chefe@exemplo.org ', SEED_ADMIN_PASSWORD: 'uma-senha-bem-longa-123' };
+
+	it('fora de produção entrega os três usuários de desenvolvimento', () => {
+		expect(buildSeedOperators({ NODE_ENV: 'development' }).map((operator) => operator.role)).toEqual(['admin', 'analyst', 'auditor']);
+		expect(buildSeedOperators({}).length).toBe(3);
+	});
+
+	it('em produção cria só o administrador, com o e-mail e a senha do ambiente', () => {
+		const [admin, ...others] = buildSeedOperators({ ...production, SEED_ADMIN_NAME: ' Maria ' });
+
+		expect(others).toEqual([]);
+		expect(admin).toMatchObject({ email: 'chefe@exemplo.org', password: 'uma-senha-bem-longa-123', role: 'admin', fullName: 'Maria' });
+		expect(buildSeedOperators(production)[0]!.fullName).toBe('Administrador');
+	});
+
+	it('em produção recusa e-mail ausente, senha curta ou a senha de exemplo do repositório', () => {
+		expect(() => buildSeedOperators({ ...production, SEED_ADMIN_EMAIL: undefined })).toThrow('SEED_ADMIN_EMAIL');
+		expect(() => buildSeedOperators({ ...production, SEED_ADMIN_PASSWORD: 'curta' })).toThrow('SEED_ADMIN_PASSWORD');
+		expect(() => buildSeedOperators({ ...production, SEED_ADMIN_PASSWORD: undefined })).toThrow('SEED_ADMIN_PASSWORD');
+		expect(() => buildSeedOperators({ ...production, SEED_ADMIN_PASSWORD: 'Sicam@Admin2026!' })).toThrow('SEED_ADMIN_PASSWORD');
+		expect(() => buildSeedOperators({ ...production, SEED_ADMIN_PASSWORD: 'Sicam@Analista2026!' })).toThrow('SEED_ADMIN_PASSWORD');
 	});
 });

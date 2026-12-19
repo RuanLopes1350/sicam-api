@@ -1,4 +1,5 @@
 import { closeDb } from './config/dbConfig.js';
+import { env } from './config/env.js';
 import { logger } from './config/loggerConfig.js';
 import { closeRedis } from './config/redisConfig.js';
 import { closeS3, ensurePrivateBucket } from './config/s3Config.js';
@@ -15,7 +16,7 @@ async function startWorkers(): Promise<void> {
 	await ensurePrivateBucket();
 	await assertCartographyBrowserInstalled();
 
-	const geoWorker = startGeoAnalysisWorker({ concurrency: 2 });
+	const geoWorker = startGeoAnalysisWorker({ concurrency: env.WORKER_GEO_CONCURRENCY });
 	const exportWorker = startCartographyExportWorker({ concurrency: 1 });
 	const seriesWorker = startSeriesPlanningWorker({ concurrency: 1 });
 	const seriesExportWorker = startSeriesExportWorker({ concurrency: 1 });

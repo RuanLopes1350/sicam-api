@@ -20,6 +20,9 @@ export const STAC_PROVIDER_CONFIG: Record<
 			green: readonly string[];
 			red: readonly string[];
 			nir: readonly string[];
+			// Infravermelho de ondas curtas (SWIR), 20 m: ajuda a separar pasto verde de floresta
+			swir1: readonly string[];
+			swir2: readonly string[];
 		};
 		previewAssetKeys: readonly string[];
 	}
@@ -33,6 +36,8 @@ export const STAC_PROVIDER_CONFIG: Record<
 			green: ['green', 'B03'],
 			red: ['red', 'B04'],
 			nir: ['nir', 'B08'],
+			swir1: ['swir16', 'B11'],
+			swir2: ['swir22', 'B12'],
 		},
 		previewAssetKeys: ['thumbnail', 'overview'],
 	},
@@ -45,6 +50,8 @@ export const STAC_PROVIDER_CONFIG: Record<
 			green: ['B03', 'green'],
 			red: ['B04', 'red'],
 			nir: ['B08', 'nir'],
+			swir1: ['B11', 'swir16'],
+			swir2: ['B12', 'swir22'],
 		},
 		previewAssetKeys: ['thumbnail', 'TCI'],
 	},

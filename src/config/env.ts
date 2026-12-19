@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { generateKeyPairSync } from 'node:crypto';
 import { z } from 'zod';
+import { findProductionSecretProblems } from './productionGuards.js';
 
 const booleanFromEnv = z
 	.union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
@@ -49,7 +50,11 @@ const envSchema = z.object({
 	ENABLE_WAYBACK_HIRES: booleanFromEnv.default(true),
 	// Imagem CBERS-4A de 2 m (INPE) como fundo de mapa
 	ENABLE_CBERS_IMAGERY: booleanFromEnv.default(true),
+	// Pasta com o modelo de desmatamento (modelo_rede.onnx e modelo_rede_meta.json). Vazio: a análise é só NDVI.
+	DEFORESTATION_MODEL_DIR: z.string().optional(),
 	GEO_MAX_PIXELS_GUARD: z.coerce.number().int().positive().default(8_000_000),
+	// Análises geoespaciais rodando ao mesmo tempo no worker. Em servidor compartilhado, 1 evita disputar memória.
+	WORKER_GEO_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
 	ENGINE_VERSION: z.string().min(1).default('1.0.0'),
 });
 
@@ -60,6 +65,19 @@ if (!parsed.success) {
 }
 
 const rawEnv = parsed.data;
+
+// Em produção, recusa subir com as senhas de exemplo (o repositório é público)
+const secretProblems = findProductionSecretProblems({
+	nodeEnv: rawEnv.NODE_ENV,
+	databaseUrl: rawEnv.DATABASE_URL,
+	databaseMigratorUrl: rawEnv.DATABASE_MIGRATOR_URL,
+	s3SecretAccessKey: rawEnv.S3_SECRET_ACCESS_KEY,
+	redisUrl: rawEnv.REDIS_URL,
+});
+if (secretProblems.length > 0) {
+	console.error('Configuração insegura para produção:', secretProblems.join(' '));
+	process.exit(1);
+}
 
 function resolveJwtKeyPairPem(
 	nodeEnv: string,

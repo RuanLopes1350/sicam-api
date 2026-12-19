@@ -7,6 +7,7 @@ import { analysisCases } from '../config/db/schema/cases.js';
 import type {
 	FeatureClass,
 	RasterType,
+	ReviewStatus,
 	StacProvider,
 } from '../config/db/schema/enums.js';
 import { detectedFeatures } from '../config/db/schema/features.js';
@@ -96,6 +97,8 @@ export interface CartographyRunBundle {
 		centroidUtmN: number;
 		// true quando os vértices foram ajustados à mão
 		isAdjusted?: boolean;
+		// "auto_detected" = marcação do sistema que ninguém confirmou ainda; "confirmed" = o analista confirmou
+		reviewStatus: ReviewStatus;
 	}>;
 	rastersByType: Partial<
 		Record<
@@ -249,6 +252,7 @@ export class CartographyRepository {
 						centroidUtmE: detectedFeatures.centroidUtmE,
 						centroidUtmN: detectedFeatures.centroidUtmN,
 						originalAreaHa: detectedFeatures.originalAreaHa,
+						reviewStatus: detectedFeatures.reviewStatus,
 					})
 					.from(detectedFeatures)
 					.where(
@@ -382,6 +386,7 @@ export class CartographyRepository {
 					centroidUtmE: Number(f.centroidUtmE),
 					centroidUtmN: Number(f.centroidUtmN),
 					isAdjusted: f.originalAreaHa !== null,
+					reviewStatus: f.reviewStatus,
 				})),
 				rastersByType,
 				ibgeInset: {

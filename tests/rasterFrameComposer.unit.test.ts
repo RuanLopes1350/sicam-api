@@ -114,3 +114,36 @@ describe('hachura de nuvem sobre o mapa', () => {
 		expect(await hatch(await maskPng(5), [500, 500, 600, 600])).toBeNull();
 	});
 });
+
+describe('compressão do PNG intermediário', () => {
+	const compose = async (compressionLevel?: number) =>
+		composePrintFramePngDataUri({
+			sourcePngBuffer: await solidPng(10, 10, [200, 20, 20, 255]),
+			gridBboxUtm: GRID,
+			mapBboxUtm: GRID,
+			targetWidthPx: 40,
+			targetHeightPx: 40,
+			...(compressionLevel === undefined ? {} : { compressionLevel }),
+		});
+
+	it('comprimir menos não muda um pixel: só o tamanho do arquivo', async () => {
+		const padrao = await decode(await compose());
+		const rapido = await decode(await compose(1));
+
+		expect(rapido.data.equals(padrao.data)).toBe(true);
+	});
+
+	it('o nível pedido também vale quando o quadro fica fora da imagem (só o fundo)', async () => {
+		const empty = await composePrintFramePngDataUri({
+			sourcePngBuffer: await solidPng(10, 10, [200, 20, 20, 255]),
+			gridBboxUtm: GRID,
+			mapBboxUtm: [500, 500, 600, 600],
+			targetWidthPx: 16,
+			targetHeightPx: 16,
+			compressionLevel: 1,
+		});
+		const image = await decode(empty);
+
+		expect(pixel(image, 8, 8)).toEqual([241, 245, 249]);
+	});
+});

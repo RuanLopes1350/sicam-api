@@ -60,6 +60,13 @@ class RunController {
 		);
 	}
 
+	async confirmAllFeatures(request: FastifyRequest, _reply: FastifyReply) {
+		const actor = assertAuthorizedUser(request.authUser, ['analyst']);
+		assertRequiredParams(request.params, ['runId']);
+
+		return runService.confirmAllFeatures(request.params, actor, extractClientContext(request));
+	}
+
 	async adjustFeatureGeometry(request: FastifyRequest, _reply: FastifyReply) {
 		const actor = assertAuthorizedUser(request.authUser, ['analyst']);
 		assertRequiredParams(request.params, ['runId', 'featureId']);

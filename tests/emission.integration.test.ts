@@ -7,7 +7,7 @@ import { runMigrations } from '../src/config/db/runMigrations.js';
 import { closeRedis } from '../src/config/redisConfig.js';
 import { runSeed } from '../src/seeds/seedOperators.js';
 import exportService from '../src/service/exportService.js';
-import { assertReadyForEmission, findEmissionBlockers } from '../src/utils/validation/emissionRules.js';
+import { assertDetectionsReviewed, assertReadyForEmission, findEmissionBlockers } from '../src/utils/validation/emissionRules.js';
 import { insertCase, insertReadyRun, loginAs, markDamage, query, utmBox } from './helpers/fixtures.js';
 
 describe('Regras para emitir a carta', () => {
@@ -24,6 +24,15 @@ describe('Regras para emitir a carta', () => {
 		expect(findEmissionBlockers({ ...ready, stateUf: '  ' })).toHaveLength(1);
 		expect(findEmissionBlockers({ ...ready, municipalityName: '' })).toHaveLength(1);
 		expect(() => assertReadyForEmission({ municipalityName: null, stateUf: null })).toThrow(/sem município ou UF/);
+	});
+
+	it('sem marcação pendente, ou com o aceite do analista, a revisão não bloqueia', () => {
+		expect(() => assertDetectionsReviewed(0, false)).not.toThrow();
+		expect(() => assertDetectionsReviewed(4, true)).not.toThrow();
+	});
+
+	it('com marcação pendente e sem aceite, bloqueia dizendo quantas faltam', () => {
+		expect(() => assertDetectionsReviewed(4, false)).toThrow(/4 marcação\(ões\) automática\(s\) ainda sem revisão/);
 	});
 });
 
@@ -69,6 +78,8 @@ describe('Bloqueio de emissão na API', () => {
 
 	it('aceita depois que o município é preenchido, sem exigir dano marcado', async () => {
 		await query("UPDATE analysis_cases SET primary_municipality_name = 'Vilhena', state_uf = 'RO' WHERE id = $1", [caseId]);
+		// Aqui só o município está em teste: as marcações já contam como revisadas (a regra da revisão tem teste próprio)
+		await query("UPDATE detected_features SET review_status = 'confirmed' WHERE run_id = $1", [runId]);
 
 		expect((await requestExport()).statusCode).toBe(202);
 	});

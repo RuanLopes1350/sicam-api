@@ -1,0 +1,30 @@
+# Exemplo para nginx. Copie para /etc/nginx/sites-available/sicam, troque o domínio, ative e recarregue.
+# O certificado HTTPS pode vir do certbot (certbot --nginx -d sicam.seudominio.com.br).
+server {
+	listen 80;
+	server_name sicam.seudominio.com.br;
+
+	# Cartas e pacotes podem passar de alguns MB (subida de camadas e imagens)
+	client_max_body_size 30m;
+
+	# A API (inclui o canal de acompanhamento em tempo real, que não pode ser armazenado em buffer)
+	location /api/ {
+		proxy_pass http://127.0.0.1:13333;
+		proxy_http_version 1.1;
+		proxy_set_header Host $host;
+		proxy_set_header X-Real-IP $remote_addr;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+		proxy_buffering off;
+		proxy_read_timeout 3600s;
+	}
+
+	# A tela
+	location / {
+		proxy_pass http://127.0.0.1:15173;
+		proxy_http_version 1.1;
+		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+	}
+}

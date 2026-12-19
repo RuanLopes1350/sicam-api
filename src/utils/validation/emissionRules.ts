@@ -42,3 +42,16 @@ export function assertReadyForEmission(fields: EmissionFields): void {
 		invalidParams: blockers.map(({ field, reason }) => ({ field, reason })),
 	});
 }
+
+// Revisão das marcações antes de emitir: o sistema propõe e uma pessoa decide. Se ainda há marcação automática que
+// ninguém confirmou nem descartou, a carta só sai se o analista disser, de propósito, que quer emitir sem revisar.
+export function assertDetectionsReviewed(unreviewedCount: number, acknowledgeUnreviewed: boolean): void {
+	if (unreviewedCount === 0 || acknowledgeUnreviewed) {
+		return;
+	}
+	throw new DomainError(
+		'ERR_EMISSION_BLOCKED',
+		`Antes de emitir a carta: ${unreviewedCount} marcação(ões) automática(s) ainda sem revisão. Confirme as marcações ou escolha emitir sem revisar.`,
+		{ invalidParams: [{ field: 'acknowledgeUnreviewed', reason: 'FEATURES_NOT_REVIEWED', meta: { unreviewedCount } }] },
+	);
+}

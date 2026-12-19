@@ -14,6 +14,8 @@ export const RequestSeriesExportBodySchema = z
 			.string()
 			.regex(/^[A-Za-z0-9_-]{1,100}$/)
 			.default('auto'),
+		// Verdadeiro quando o analista decidiu emitir sem revisar as marcações automáticas das comparações
+		acknowledgeUnreviewed: z.boolean().default(false),
 	})
 	.strict();
 export type RequestSeriesExportBody = z.infer<typeof RequestSeriesExportBodySchema>;

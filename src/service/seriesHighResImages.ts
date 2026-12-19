@@ -206,7 +206,10 @@ export async function buildHighResImages(
 	let vintages: readonly WaybackVintageItem[] | null = null;
 
 	for (const year of input.years) {
-		if (await addFromCbers(year, input, deps, result)) {
+		const started = Date.now();
+		const found = await addFromCbers(year, input, deps, result);
+		logger.info({ year, found, ms: Date.now() - started }, 'Imagem de 2 m do ano buscada.');
+		if (found) {
 			continue;
 		}
 		result.notes.push(`${year}: sem imagem CBERS de 2 m limpa sobre o lote; o ano não aparece no quadro nem nas pranchas (a Sentinel-2 de 10 m só entra no cálculo da mata).`);

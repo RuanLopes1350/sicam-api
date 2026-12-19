@@ -1,7 +1,13 @@
 // Bloco de áreas da prancha de uma execução. A área do dano (delimitada pelo analista) fica em destaque,
 // fora da tabela; a tabela traz só os números calculados por satélite, com as datas das duas imagens.
 import type { CartographyRunBundle } from '../../../repository/cartographyRepository.js';
-import { AUTOMATIC_AREAS_NOTE, AUTOMATIC_AREAS_TITLE, toBrazilianDate } from './areaStatements.js';
+import {
+	AUTOMATIC_AREAS_NOTE,
+	AUTOMATIC_AREAS_TITLE,
+	countFeaturesNotReviewed,
+	toBrazilianDate,
+	unreviewedNoticeHtml,
+} from './areaStatements.js';
 import { formatAreaPtBr } from './scaleAndLayout.js';
 
 function percentOfLot(areaHa: number, lotAreaHa: number): string {
@@ -38,5 +44,6 @@ export function buildPlateAreaBlockHtml(bundle: CartographyRunBundle): string {
               <thead><tr><th>Classe / cobertura</th><th class="num">Área (ha)</th><th class="num">% do lote</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
-            <div class="auto-note">${AUTOMATIC_AREAS_NOTE}</div>`;
+            <div class="auto-note">${AUTOMATIC_AREAS_NOTE}</div>
+            ${unreviewedNoticeHtml(countFeaturesNotReviewed(bundle.activeFeatures))}`;
 }

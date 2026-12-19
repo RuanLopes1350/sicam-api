@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ANALYSIS_PRESETS } from '../src/config/presets.js';
 import type { CanonicalSceneBands } from '../src/utils/geo/core/cogBandReader.js';
 import { buildCanonicalAoiMask, createCanonicalGrid } from '../src/utils/geo/core/canonicalGrid.js';
+import path from 'node:path';
+import { loadDeforestationModel } from '../src/utils/geo/core/deforestationModel.js';
 import {
 	evaluateSceneDataQuality,
 	executePostClassificationPipeline,
+	mergeModelDeforestation,
 	runGeoCoreAnalysisPipeline,
 } from '../src/utils/geo/core/geoCorePipeline.js';
 import { PIXEL_CLASS } from '../src/utils/geo/core/ndviClassifier.js';
@@ -110,5 +113,63 @@ describe('execução completa com dados degradados', () => {
 		const result = await runGeoCoreAnalysisPipeline(params);
 
 		expect(result.dataQuality).toMatchObject({ degraded: false, warnings: [], noDataPct: 0 });
+	});
+});
+
+// Modelo mínimo de teste (ml/gerar_modelo_de_teste.py): aponta desmatamento onde o infravermelho próximo cai bastante
+const MODEL_FIXTURE_DIR = path.join(import.meta.dirname, 'fixtures', 'modelo-minimo');
+
+// Cena com as seis bandas. O NDVI de T0 (0,25) é baixo demais para ser floresta: o NDVI não aponta nada, só o modelo
+function sceneWithSwir(nir: number): CanonicalSceneBands {
+	const constant = (value: number) => new Float32Array(PIXELS).fill(value);
+	return { ...scene(4), red: constant(0.3), nir: constant(nir), swir1: constant(0.2), swir2: constant(0.1) };
+}
+
+describe('execução com o modelo de desmatamento', () => {
+	beforeEach(() => mocks.readScene.mockReset());
+	const params = { aoiGeoJson: aoi as never, utmSrid: 31980, t0Provider: 'aws_earth_search' as const, t0Items: [], t1Provider: 'aws_earth_search' as const, t1Items: [], algorithmParams: ANALYSIS_PRESETS.TECHNICAL_STANDARD };
+
+	it('sem modelo, a leitura não pede SWIR e o resultado não traz nada do modelo', async () => {
+		mocks.readScene.mockResolvedValue(scene(4));
+
+		const result = await runGeoCoreAnalysisPipeline(params);
+
+		expect(mocks.readScene.mock.calls.every(([call]) => call.withSwir === false)).toBe(true);
+		expect(result.modelRun).toBeNull();
+		expect(result.modelProbability).toBeNull();
+	});
+
+	it('com modelo, pede SWIR e o que só o modelo achou vira desmatamento e polígono', async () => {
+		const model = await loadDeforestationModel(MODEL_FIXTURE_DIR);
+		mocks.readScene.mockResolvedValueOnce(sceneWithSwir(0.5)).mockResolvedValueOnce(sceneWithSwir(0.2));
+
+		const result = await runGeoCoreAnalysisPipeline({ ...params, deforestationModel: model });
+
+		expect(mocks.readScene.mock.calls.every(([call]) => call.withSwir === true)).toBe(true);
+		expect(result.rawClassification.metrics.deforestationPixels).toBe(0);
+		expect(result.modelRun).toEqual({ modelSha256: model.meta.sha256, threshold: 0.5, modelOnlyPixels: 100 });
+		expect(result.modelProbability).toHaveLength(PIXELS);
+		expect(result.postClassification.filteredMetrics.deforestationPixels).toBeGreaterThan(0);
+		expect(result.postClassification.features.some((feature) => feature.featureClass === 'deforestation')).toBe(true);
+	});
+
+	it('modelo configurado com leitura sem SWIR derruba a análise em vez de ignorar o modelo', async () => {
+		const model = await loadDeforestationModel(MODEL_FIXTURE_DIR);
+		mocks.readScene.mockResolvedValue(scene(4));
+
+		await expect(runGeoCoreAnalysisPipeline({ ...params, deforestationModel: model })).rejects.toThrow(/SWIR/);
+	});
+});
+
+describe('junção do modelo com o NDVI', () => {
+	it('só acrescenta desmatamento onde o NDVI deixou estável e dentro da AOI', () => {
+		const classMap = Uint8Array.from([PIXEL_CLASS.STABLE, PIXEL_CLASS.STABLE, PIXEL_CLASS.CLOUD_OBSTRUCTED, PIXEL_CLASS.DEGRADATION, PIXEL_CLASS.DEFORESTATION, PIXEL_CLASS.STABLE]);
+		const aoiMask = Uint8Array.from([1, 1, 1, 1, 1, 0]);
+		const modelMask = Uint8Array.from([1, 0, 1, 1, 1, 1]);
+
+		const added = mergeModelDeforestation(classMap, aoiMask, modelMask);
+
+		expect(added).toBe(1);
+		expect(Array.from(classMap)).toEqual([PIXEL_CLASS.DEFORESTATION, PIXEL_CLASS.STABLE, PIXEL_CLASS.CLOUD_OBSTRUCTED, PIXEL_CLASS.DEGRADATION, PIXEL_CLASS.DEFORESTATION, PIXEL_CLASS.STABLE]);
 	});
 });

@@ -8,6 +8,8 @@ Este repositório (`sicam-api`) contém o **backend oficial** do sistema: API RE
 
 > **Passo a passo técnico aprofundado:** para operar, integrar via HTTP (`curl`) e entender os detalhes internos de cada módulo, consulte o [**Guia Técnico Operacional Passo a Passo (`docs/GUIA_TECNICO_PASSO_A_PASSO.md`)**](./docs/GUIA_TECNICO_PASSO_A_PASSO.md).
 
+> **Servidor compartilhado (VPS):** para publicar o SICAM num servidor que já tem outros projetos, com teto de memória e CPU e sem portas públicas, veja [`docs/IMPLANTACAO_VPS.md`](./docs/IMPLANTACAO_VPS.md).
+
 > **Instalação, atualização e backup:** para colocar o SICAM numa máquina do Batalhão (Windows com WSL e Docker Engine), veja o [roteiro de instalação (`docs/INSTALACAO_E_ATUALIZACAO.md`)](./docs/INSTALACAO_E_ATUALIZACAO.md). Para quem vai usar o sistema, há o [manual de uma página (`docs/MANUAL_DE_UMA_PAGINA.md`)](./docs/MANUAL_DE_UMA_PAGINA.md).
 
 ---
@@ -260,6 +262,12 @@ docker compose --profile edge up -d traefik
 - `pnpm typecheck`: Verificação estrita de tipos (`tsc --noEmit`).
 - `pnpm test`: Executa toda a suíte Vitest (`vitest run`).
 - `pnpm test:coverage`: Executa a suíte com relatório de cobertura V8 (`vitest run --coverage`).
+
+Cuidados ao rodar os testes na mesma máquina em que o sistema roda:
+
+- Os testes de integração usam o **mesmo Postgres** de desenvolvimento (por isso criam casos e execuções de teste nele).
+- Os testes usam um **Redis separado**: se `REDIS_URL` não vier do ambiente, o `vitest.config.ts` pega a do `.env` e troca o banco para `/9`. Assim o worker de desenvolvimento não rouba os trabalhos da fila dos testes. Para usar outro, rode `REDIS_URL=redis://localhost:6379/5 pnpm test`.
+- Os testes de integração usam o **mesmo banco e o mesmo armazenamento de desenvolvimento**. Ao final de cada rodada, `tests/globalCleanup.ts` apaga tudo que foi criado desde o início dela: casos, execuções, séries, pacotes, usuários, sessões, auditoria e os arquivos no armazenamento. Os três usuários de desenvolvimento nunca são apagados. Por isso **não crie casos à mão enquanto a suíte roda**: o que nascer nesse intervalo também será apagado.
 - `pnpm db:migrate`: Aplica sequencialmente as migrations `0001`..`0029` usando `DATABASE_MIGRATOR_URL`.
 - `pnpm db:seed`: Cria os operadores iniciais (`admin`, `analyst`, `auditor`) de forma idempotente.
 - `pnpm ibge:import -- --uf=RO`: Importa malha oficial estadual e municipal da API de Malhas do IBGE v3 para o PostGIS. Aceita lista (`--uf=RO,MT`) ou `--uf=ALL` (27 UFs).

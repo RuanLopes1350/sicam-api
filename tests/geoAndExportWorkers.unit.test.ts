@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { UnrecoverableError, Worker } from 'bullmq';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import auditRepository from '../src/repository/auditRepository.js';
@@ -8,6 +9,8 @@ import runRepository from '../src/repository/runRepository.js';
 import { storageRepository } from '../src/repository/storageRepository.js';
 import seriesService from '../src/service/seriesService.js';
 import { buildRunTechnicalPackage } from '../src/utils/geo/cartography/technicalPackagePipeline.js';
+import { env } from '../src/config/env.js';
+import { clearLoadedModelsForTests } from '../src/utils/geo/core/deforestationModel.js';
 import { runGeoCoreAnalysisPipeline } from '../src/utils/geo/core/geoCorePipeline.js';
 import { DomainError } from '../src/utils/helpers/domainError.js';
 import { processCartographyExportJob, startCartographyExportWorker } from '../src/workers/cartographyExportWorker.js';
@@ -126,6 +129,43 @@ describe('worker de análise geoespacial', () => {
 
 		expect(runRepository.updateRunProcessingStage).toHaveBeenCalledWith(RUN_ID, 'fetching_bands');
 		expect(runEventsRepository.publishEvent).toHaveBeenCalledWith(RUN_ID, 'progress', expect.objectContaining({ status: 'fetching_bands' }));
+	});
+});
+
+describe('worker de análise geoespacial: modelo de desmatamento', () => {
+	const data = { runId: RUN_ID, correlationId: 'c1' };
+	const ctx = {
+		status: 'queued', executedBy: 'u1', caseId: 'case-1', utmSrid: 31980, aoiGeoJson: {}, algorithmParams: {},
+		t0Provider: 'aws_earth_search', t1Provider: 'aws_earth_search',
+		t0StacMetadata: { items: [{ raw: {} }] }, t1StacMetadata: { items: [{ raw: {} }] },
+	};
+	const settable = env as { DEFORESTATION_MODEL_DIR?: string };
+	const originalDir = settable.DEFORESTATION_MODEL_DIR;
+
+	afterEach(() => {
+		settable.DEFORESTATION_MODEL_DIR = originalDir;
+		clearLoadedModelsForTests();
+	});
+
+	it('sem pasta do modelo configurada, a análise é só NDVI', async () => {
+		settable.DEFORESTATION_MODEL_DIR = undefined;
+		vi.mocked(runRepository.findWorkerExecutionContext).mockResolvedValue(ctx as never);
+		vi.mocked(runGeoCoreAnalysisPipeline).mockRejectedValue(new Error('para aqui'));
+
+		await processGeoAnalysisJob(job(data, 0, 1)).catch(() => undefined);
+
+		expect(vi.mocked(runGeoCoreAnalysisPipeline).mock.calls[0]![0]).toMatchObject({ deforestationModel: null });
+	});
+
+	it('com a pasta do modelo configurada, o modelo conferido vai para a análise', async () => {
+		settable.DEFORESTATION_MODEL_DIR = path.join(import.meta.dirname, 'fixtures', 'modelo-minimo');
+		vi.mocked(runRepository.findWorkerExecutionContext).mockResolvedValue(ctx as never);
+		vi.mocked(runGeoCoreAnalysisPipeline).mockRejectedValue(new Error('para aqui'));
+
+		await processGeoAnalysisJob(job(data, 0, 1)).catch(() => undefined);
+
+		const passed = vi.mocked(runGeoCoreAnalysisPipeline).mock.calls[0]![0] as { deforestationModel: { meta: { threshold: number } } };
+		expect(passed.deforestationModel.meta.threshold).toBe(0.5);
 	});
 });
 

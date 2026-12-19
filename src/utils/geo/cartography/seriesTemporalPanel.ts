@@ -1,6 +1,6 @@
 import { projectCoords } from '../projRegistry.js';
 import type { OsmRoad } from '../osmRoadsClient.js';
-import { DAMAGE_COLOR, LOT_COLOR } from './annotationStyle.js';
+import { DAMAGE_COLOR, DETECTED_COLOR, LOT_COLOR } from './annotationStyle.js';
 import { type MapLine, renderBoundariesSvg, renderRoadsSvg } from './mapOverlays.js';
 import { formatDmsCoordinate } from './scaleAndLayout.js';
 
@@ -23,6 +23,9 @@ export interface TemporalPanelInput {
 	refPoint?: [number, number];
 	// Anéis do dano ambiental; quando presentes, o perímetro da AOI vira o limite do lote (azul tracejado)
 	damageRings4674?: ReadonlyArray<ReadonlyArray<[number, number]>>;
+	// Anéis do desmatamento que o sistema detectou; desenhados em cinza tracejado, com um fio branco por baixo para
+	// aparecerem tanto sobre a mata escura quanto sobre o solo claro
+	detectedRings4674?: ReadonlyArray<ReadonlyArray<[number, number]>>;
 	// Estradas e limite municipal; usados só no mapa principal
 	roads?: readonly OsmRoad[] | null;
 	boundaries?: readonly MapLine[];
@@ -64,6 +67,17 @@ export function renderTemporalPanelSvg(p: TemporalPanelInput): string {
 	const lotDash = damagePath ? ` stroke-dasharray="${(fs * 0.6).toFixed(1)} ${(fs * 0.35).toFixed(1)}"` : '';
 	const damageSvg = damagePath
 		? `<path data-role="damage" d="${damagePath}" fill="none" stroke="${DAMAGE_COLOR}" stroke-width="${(fs * 0.17).toFixed(1)}" stroke-linejoin="round"/>`
+		: '';
+
+	// O contorno detectado também é recortado na moldura da imagem, como as estradas
+	const detectedPath = p.detectedRings4674 && p.detectedRings4674.length > 0 ? toPath(p.detectedRings4674) : '';
+	const detectedStroke = (fs * 0.14).toFixed(1);
+	const detectedDash = `${(fs * 0.5).toFixed(1)} ${(fs * 0.3).toFixed(1)}`;
+	const detectedSvg = detectedPath
+		? `<g clip-path="url(#clip-${p.nameForClip})">` +
+			`<path data-role="detected-halo" d="${detectedPath}" fill="none" stroke="#fff" stroke-opacity=".9" stroke-width="${(fs * 0.3).toFixed(1)}" stroke-linejoin="round"/>` +
+			`<path data-role="detected" d="${detectedPath}" fill="none" stroke="${DETECTED_COLOR}" stroke-width="${detectedStroke}" stroke-dasharray="${detectedDash}" stroke-linejoin="round"/>` +
+			`</g>`
 		: '';
 
 	const toPixel = (lon: number, lat: number) => toPx(...projectCoords('EPSG:4674', crs, lon, lat));
@@ -142,6 +156,7 @@ export function renderTemporalPanelSvg(p: TemporalPanelInput): string {
 		`<image href="${p.jpegDataUri}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="none"/>` +
 		overlaysSvg +
 		`<path d="${path}" fill="none" stroke="${damagePath ? LOT_COLOR : (p.outlineColor ?? '#FFD400')}" stroke-width="${(fs * 0.14).toFixed(1)}" stroke-linejoin="round"${lotDash}/>` +
+		detectedSvg +
 		damageSvg +
 		refPointSvg +
 		ticks.join('') +

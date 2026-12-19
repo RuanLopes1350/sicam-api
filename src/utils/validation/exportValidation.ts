@@ -21,6 +21,8 @@ export const RequestExportBodySchema = z
 		observations: z.string().trim().max(600).nullable().optional(),
 		t0WaybackReleaseNum: z.number().int().positive().nullable().optional(),
 		t1WaybackReleaseNum: z.number().int().positive().nullable().optional(),
+		// Verdadeiro quando o analista decidiu emitir sem revisar as marcações automáticas; fica na auditoria e na carta
+		acknowledgeUnreviewed: z.boolean().default(false),
 	})
 	.strict();
 

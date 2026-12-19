@@ -4,6 +4,7 @@ import { withTransaction } from '../config/dbConfig.js';
 import auditRepository from '../repository/auditRepository.js';
 import caseRepository from '../repository/caseRepository.js';
 import exportRepository from '../repository/exportRepository.js';
+import runRepository from '../repository/runRepository.js';
 import runEventsRepository, {
 	type CartographyExportJobPayload,
 } from '../repository/runEventsRepository.js';
@@ -20,7 +21,7 @@ import {
 	RequestExportBodySchema,
 	VerifyIntegrityJsonBodySchema,
 } from '../utils/validation/exportValidation.js';
-import { assertReadyForEmission } from '../utils/validation/emissionRules.js';
+import { assertDetectionsReviewed, assertReadyForEmission } from '../utils/validation/emissionRules.js';
 import { RunIdParamsSchema } from '../utils/validation/runValidation.js';
 
 export interface MultipartFileStreamInput {
@@ -85,6 +86,8 @@ export class ExportService {
 			}
 
 			assertReadyForEmission(await caseRepository.findEmissionFields(locked.caseId, tx));
+			const unreviewedCount = await runRepository.countUnreviewedFeatures([runId], tx);
+			assertDetectionsReviewed(unreviewedCount, body.acknowledgeUnreviewed);
 
 			await exportRepository.markRunExporting(runId, tx);
 
@@ -103,6 +106,9 @@ export class ExportService {
 						hasObservations: observations !== null,
 						t0WaybackReleaseNum: body.t0WaybackReleaseNum ?? null,
 						t1WaybackReleaseNum: body.t1WaybackReleaseNum ?? null,
+						// Marcações automáticas sem revisão no momento do pedido e se o analista aceitou emitir assim
+						unreviewedFeatureCount: unreviewedCount,
+						acknowledgedUnreviewed: unreviewedCount > 0 && body.acknowledgeUnreviewed,
 					},
 				},
 				tx,

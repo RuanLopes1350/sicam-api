@@ -675,8 +675,8 @@ describe('Task API-09 - Motor Cartográfico A4/A3 (300 DPI) - Testes Unitários'
 
 			const pair = selectBestWaybackPair(
 				discovery.vintages,
-				new Date('2020-06-16T00:00:00Z'),
-				new Date('2026-09-23T00:00:00Z'),
+				new Date('2019-08-20T00:00:00Z'),
+				new Date('2025-08-20T00:00:00Z'),
 			);
 			expect(pair.selectedT0?.releaseNum).toBe(9181);
 			expect(pair.selectedT1?.releaseNum).toBe(26334);

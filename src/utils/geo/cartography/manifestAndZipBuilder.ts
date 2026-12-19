@@ -296,6 +296,9 @@ export interface ZipInputEntry {
 }
 
 // Empacotamento .zip determinístico em memória via archiver com timestamp e ordem fixos (Spec Seção 7.2 Passo 3)
+// Formatos que já são comprimidos por dentro
+const ALREADY_COMPRESSED_FILE = /\.(jpe?g|png|pdf|zip)$/i;
+
 export async function buildDeterministicZipBuffer(
 	entries: readonly ZipInputEntry[],
 	emittedAt: Date,
@@ -326,6 +329,8 @@ export async function buildDeterministicZipBuffer(
 				name: entry.path,
 				date: emittedAt,
 				mode: 0o100644,
+				// JPEG, PNG e PDF já vêm comprimidos: comprimir de novo gasta segundos e quase não reduz o tamanho
+				store: ALREADY_COMPRESSED_FILE.test(entry.path),
 			});
 		}
 

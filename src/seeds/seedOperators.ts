@@ -14,7 +14,10 @@ interface SeedOperator {
 	role: UserRole;
 }
 
-const DEFAULT_DEV_OPERATORS: SeedOperator[] = [
+// Senhas de exemplo dos usuários de desenvolvimento. Estão no repositório público: nunca valem em produção.
+const EXAMPLE_PASSWORDS = ['Sicam@Admin2026!', 'Sicam@Analista2026!', 'Sicam@Auditor2026!'];
+
+const DEV_OPERATORS: SeedOperator[] = [
 	{
 		fullName: 'Administrador Institucional SICAM',
 		registrationCode: 'ADM-0001',
@@ -38,8 +41,27 @@ const DEFAULT_DEV_OPERATORS: SeedOperator[] = [
 	},
 ];
 
+const MIN_PRODUCTION_PASSWORD_LENGTH = 12;
+
+// Em produção cria só o administrador, com e-mail e senha vindos do ambiente. Os demais usuários o próprio
+// administrador cadastra pela tela. Sem senha forte, o comando se recusa a rodar.
+export function buildSeedOperators(env: NodeJS.ProcessEnv): SeedOperator[] {
+	if (env.NODE_ENV !== 'production') {
+		return DEV_OPERATORS;
+	}
+	const email = env.SEED_ADMIN_EMAIL?.trim();
+	const password = env.SEED_ADMIN_PASSWORD ?? '';
+	if (!email) {
+		throw new Error('Em produção, defina SEED_ADMIN_EMAIL com o e-mail do primeiro administrador.');
+	}
+	if (password.length < MIN_PRODUCTION_PASSWORD_LENGTH || EXAMPLE_PASSWORDS.includes(password)) {
+		throw new Error(`Em produção, defina SEED_ADMIN_PASSWORD com pelo menos ${MIN_PRODUCTION_PASSWORD_LENGTH} caracteres e diferente da senha de exemplo.`);
+	}
+	return [{ fullName: env.SEED_ADMIN_NAME?.trim() || 'Administrador', registrationCode: 'ADM-0001', email, password, role: 'admin' }];
+}
+
 export async function runSeed(): Promise<void> {
-	for (const op of DEFAULT_DEV_OPERATORS) {
+	for (const op of buildSeedOperators(process.env)) {
 		const existing = await userRepository.findByEmailWithHash(op.email);
 
 		if (existing) {

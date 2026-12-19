@@ -134,6 +134,8 @@ export async function composePrintFramePngDataUri(params: {
 	mapBboxUtm: [number, number, number, number];
 	targetWidthPx: number;
 	targetHeightPx: number;
+	// Compressão do PNG (0 a 9). Quem vai decodificar o PNG de novo (ex.: para virar JPEG) usa 1: comprimir mais só gasta tempo.
+	compressionLevel?: number;
 }): Promise<string> {
 	const meta = await sharp(params.sourcePngBuffer).metadata();
 	// Todo PNG válido informa largura e altura
@@ -159,7 +161,7 @@ export async function composePrintFramePngDataUri(params: {
 	});
 
 	if (!plan) {
-		const emptyBuf = await canvas.png({ compressionLevel: 9 }).toBuffer();
+		const emptyBuf = await canvas.png({ compressionLevel: params.compressionLevel ?? 9 }).toBuffer();
 		return `data:image/png;base64,${emptyBuf.toString('base64')}`;
 	}
 
@@ -179,7 +181,7 @@ export async function composePrintFramePngDataUri(params: {
 		srcHeightPx: plan.srcCropH,
 		dstWidthPx: plan.patchW,
 		dstHeightPx: plan.patchH,
-		compressionLevel: 6,
+		compressionLevel: params.compressionLevel ?? 6,
 	});
 
 	const finalPatch = await clipResizedPatchIfNeeded(resizedPatch, plan);
@@ -192,7 +194,7 @@ export async function composePrintFramePngDataUri(params: {
 				top: plan.dstTop,
 			},
 		])
-		.png({ compressionLevel: 9 })
+		.png({ compressionLevel: params.compressionLevel ?? 9 })
 		.toBuffer();
 
 	return `data:image/png;base64,${composed.toString('base64')}`;

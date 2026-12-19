@@ -12,6 +12,14 @@ import {
 } from './canonicalGrid.js';
 import { type CanonicalSceneBands, readCanonicalSceneBands } from './cogBandReader.js';
 import {
+	buildModelValidMask,
+	type LoadedDeforestationModel,
+	modelDeforestationMask,
+	type ModelRunSummary,
+	predictDeforestationProbability,
+	toModelScene,
+} from './deforestationModel.js';
+import {
 	type ConnectedComponentsResult,
 	extractApprovedComponents8Conn,
 } from './connectedComponents.js';
@@ -111,6 +119,10 @@ export interface GeoCorePipelineResult {
 	rawClassification: NdviClassificationResult;
 	postClassification: PostClassificationResult;
 	dataQuality: RunDataQuality;
+	// Preenchido só quando a análise rodou com o modelo; null quando foi só NDVI
+	modelRun: (ModelRunSummary & { modelOnlyPixels: number }) | null;
+	// Probabilidade de desmatamento de cada pixel segundo o modelo (para dar a confiança de cada polígono)
+	modelProbability: Float32Array | null;
 }
 
 function buildClassBinaryMask(classMap: Uint8Array, classCode: PixelClassCode): Uint8Array {
@@ -164,8 +176,8 @@ function extractApprovedComponentsOfClass(
 function buildFilteredClassMapAndMetrics(
 	grid: CanonicalGrid,
 	aoiMask: Uint8Array,
-	t0: SceneBandsInput,
-	t1: SceneBandsInput,
+	t0: Pick<CanonicalSceneBands, 'scl'>,
+	t1: Pick<CanonicalSceneBands, 'scl'>,
 	rawClassification: NdviClassificationResult,
 	approved: { deforestation: ConnectedComponentsResult; degradation: ConnectedComponentsResult; regrowth: ConnectedComponentsResult },
 ): { filteredClassMap: Uint8Array; filteredMetrics: FilteredClassDistribution } {
@@ -237,17 +249,20 @@ function buildFilteredClassMapAndMetrics(
 	return { filteredClassMap, filteredMetrics };
 }
 
-// Receita: 1. limpar cada classe de mudança, 2. montar o mapa final e as métricas, 3. vetorizar, 4. gerar as imagens de evidência
-export async function executePostClassificationPipeline(params: {
+export type ChangeFeaturesResult = Omit<PostClassificationResult, 'rasterEvidences'>;
+
+// Receita: 1. limpar cada classe de mudança, 2. montar o mapa final e as métricas, 3. vetorizar.
+// Não gera as imagens de evidência (que precisam das quatro bandas): serve para medir o método sem elas.
+export async function extractChangeFeatures(params: {
 	grid: CanonicalGrid;
 	aoiMask: Uint8Array;
-	t0: SceneBandsInput;
-	t1: SceneBandsInput;
+	t0: Pick<CanonicalSceneBands, 'red' | 'nir' | 'scl'>;
+	t1: Pick<CanonicalSceneBands, 'red' | 'nir' | 'scl'>;
 	rawClassification: NdviClassificationResult;
 	algorithmParams: AlgorithmParams;
 	simplifyToleranceM?: number;
 	onStage?: (stage: 'vectorizing', detail: string) => Promise<void> | void;
-}): Promise<PostClassificationResult> {
+}): Promise<ChangeFeaturesResult> {
 	const { grid, aoiMask, t0, t1, rawClassification, algorithmParams, simplifyToleranceM = 5.0, onStage } =
 		params;
 
@@ -282,8 +297,6 @@ export async function executePostClassificationPipeline(params: {
 		grid,
 		simplifyToleranceM,
 	);
-	const rasterEvidences = await renderCanonicalEvidenceRasters({ grid, t0, t1, filteredClassMap });
-
 	return {
 		filteredClassMap,
 		filteredMetrics,
@@ -293,8 +306,45 @@ export async function executePostClassificationPipeline(params: {
 			regrowth: regrowthCcl,
 		},
 		features,
-		rasterEvidences,
 	};
+}
+
+// Receita completa: as feições de mudança (extractChangeFeatures) mais as imagens de evidência
+export async function executePostClassificationPipeline(params: {
+	grid: CanonicalGrid;
+	aoiMask: Uint8Array;
+	t0: SceneBandsInput;
+	t1: SceneBandsInput;
+	rawClassification: NdviClassificationResult;
+	algorithmParams: AlgorithmParams;
+	simplifyToleranceM?: number;
+	onStage?: (stage: 'vectorizing', detail: string) => Promise<void> | void;
+}): Promise<PostClassificationResult> {
+	const changes = await extractChangeFeatures(params);
+	const rasterEvidences = await renderCanonicalEvidenceRasters({
+		grid: params.grid,
+		t0: params.t0,
+		t1: params.t1,
+		filteredClassMap: changes.filteredClassMap,
+	});
+	return { ...changes, rasterEvidences };
+}
+
+// Junta a opinião do modelo ao resultado do NDVI: onde o modelo aponta desmatamento e o NDVI deixou como estável,
+// o pixel passa a ser desmatamento. Nuvem, degradação e rebrota do NDVI não mudam. Devolve quantos pixels foram acrescentados.
+export function mergeModelDeforestation(
+	classMap: Uint8Array,
+	aoiMask: Uint8Array,
+	modelMask: Uint8Array,
+): number {
+	let added = 0;
+	for (let i = 0; i < classMap.length; i++) {
+		if (aoiMask[i] === 1 && modelMask[i] === 1 && classMap[i] === PIXEL_CLASS.STABLE) {
+			classMap[i] = PIXEL_CLASS.DEFORESTATION;
+			added++;
+		}
+	}
+	return added;
 }
 
 // Orquestrador completo do motor geo-core (Partes 1 + 2)
@@ -309,6 +359,8 @@ export async function runGeoCoreAnalysisPipeline(params: {
 	maxPixelsGuard?: number;
 	simplifyToleranceM?: number;
 	safeFetchOptions?: SafeFetchOptions;
+	// Modelo de desmatamento (rede neural em CPU). Sem ele, a análise é só NDVI, como sempre foi.
+	deforestationModel?: LoadedDeforestationModel | null;
 	onStage?: (
 		stage: 'fetching_bands' | 'processing_ndvi' | 'vectorizing',
 		detail: string,
@@ -324,18 +376,23 @@ export async function runGeoCoreAnalysisPipeline(params: {
 		);
 	}
 
+	// O modelo precisa também do infravermelho de ondas curtas (SWIR); sem modelo a leitura continua igual
+	const deforestationModel = params.deforestationModel ?? null;
+	const withSwir = deforestationModel !== null;
 	const [t0, t1] = await Promise.all([
 		readCanonicalSceneBands({
 			grid,
 			provider: params.t0Provider,
 			items: params.t0Items,
 			safeFetchOptions: params.safeFetchOptions,
+			withSwir,
 		}),
 		readCanonicalSceneBands({
 			grid,
 			provider: params.t1Provider,
 			items: params.t1Items,
 			safeFetchOptions: params.safeFetchOptions,
+			withSwir,
 		}),
 	]);
 
@@ -378,6 +435,29 @@ export async function runGeoCoreAnalysisPipeline(params: {
 		algorithmParams: params.algorithmParams,
 	});
 
+	let modelRun: GeoCorePipelineResult['modelRun'] = null;
+	let modelProbability: Float32Array | null = null;
+	if (deforestationModel) {
+		const modelT0 = toModelScene(t0);
+		const modelT1 = toModelScene(t1);
+		const valid = buildModelValidMask(modelT0, modelT1);
+		modelProbability = await predictDeforestationProbability({
+			model: deforestationModel,
+			width: grid.width,
+			height: grid.height,
+			t0: modelT0,
+			t1: modelT1,
+			valid,
+		});
+		const modelMask = modelDeforestationMask(modelProbability, valid, deforestationModel.meta.threshold);
+		const modelOnlyPixels = mergeModelDeforestation(rawClassification.classMap, aoiMask, modelMask);
+		modelRun = {
+			modelSha256: deforestationModel.meta.sha256,
+			threshold: deforestationModel.meta.threshold,
+			modelOnlyPixels,
+		};
+	}
+
 	const postClassification = await executePostClassificationPipeline({
 		grid,
 		aoiMask,
@@ -404,5 +484,7 @@ export async function runGeoCoreAnalysisPipeline(params: {
 		rawClassification,
 		postClassification,
 		dataQuality,
+		modelRun,
+		modelProbability,
 	};
 }

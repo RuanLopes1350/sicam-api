@@ -38,6 +38,8 @@ export async function cropSharpImage(image: SharpYearImage, bboxUtm: Bbox, size?
 		mapBboxUtm: bboxUtm,
 		targetWidthPx: widthPx,
 		targetHeightPx: heightPx,
+		// Quem usa este recorte converte em JPEG logo depois: o PNG fica só de passagem
+		compressionLevel: 1,
 	});
 	return { png: Buffer.from(dataUri.slice(dataUri.indexOf(',') + 1), 'base64'), widthPx, heightPx };
 }

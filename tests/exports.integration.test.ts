@@ -575,6 +575,13 @@ describe('Task API-10 - Pacote Técnico .zip, Cadeia SHA-256, Congelamento e Int
 				dismissalReason: 'Variação de dossel por sombra topográfica sazonal.',
 			},
 		});
+		// As demais marcações são confirmadas de uma vez, como o analista faz na tela, para a emissão ser liberada
+		const confirmAllRes = await app.inject({
+			method: 'POST',
+			url: `/api/v1/runs/${runId}/features/confirm-all`,
+			headers: { authorization: `Bearer ${analystToken}` },
+		});
+		expect(confirmAllRes.statusCode).toBe(200);
 	}, 45_000);
 
 	afterAll(async () => {

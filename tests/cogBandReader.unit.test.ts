@@ -28,11 +28,13 @@ const CLEAN = 4;
 const CLOUD = 9;
 const FULL = { west: -2000, east: 2000, south: -2000, north: 2000 };
 
-type BandName = 'B02' | 'B03' | 'B04' | 'B08' | 'SCL';
+type BandName = 'B02' | 'B03' | 'B04' | 'B08' | 'B11' | 'B12' | 'SCL';
 interface ItemSetup {
 	scl: number;
 	// DN das bandas ópticas (2000 = reflectância 0,2 com a flag de offset já aplicado)
 	dn?: number;
+	// DN das duas bandas SWIR; sem isso elas usam o mesmo valor das demais
+	swirDn?: number;
 	overrides?: Partial<Record<BandName, Partial<FakeImageSpec>>>;
 	sclNoData?: number;
 }
@@ -41,14 +43,14 @@ const imagesByUrl = new Map<string, FakeImageSpec>();
 
 function makeItem(id: string, setup: ItemSetup): StacItemRaw {
 	const assets: StacItemRaw['assets'] = {};
-	for (const band of ['B02', 'B03', 'B04', 'B08', 'SCL'] as BandName[]) {
+	for (const band of ['B02', 'B03', 'B04', 'B08', 'B11', 'B12', 'SCL'] as BandName[]) {
 		const href = `https://data.inpe.br/bdc/${id}_${band}.tif`;
 		const isScl = band === 'SCL';
 		imagesByUrl.set(href, {
 			crs: 'EPSG:32720',
 			geoKeys: { ProjectedCSTypeGeoKey: 32720 },
 			extent: FULL,
-			valueAt: () => (isScl ? setup.scl : (setup.dn ?? 2000)),
+			valueAt: () => (isScl ? setup.scl : band.startsWith('B1') ? (setup.swirDn ?? setup.dn ?? 2000) : (setup.dn ?? 2000)),
 			noData: isScl ? (setup.sclNoData ?? null) : null,
 			...setup.overrides?.[band],
 		});
@@ -57,8 +59,8 @@ function makeItem(id: string, setup: ItemSetup): StacItemRaw {
 	return { id, properties: { datetime: '2026-11-22T14:18:01Z', 'earthsearch:boa_offset_applied': true }, assets } as StacItemRaw;
 }
 
-const read = (items: StacItemRaw[], opticalBands?: 'all' | 'red_nir') =>
-	readCanonicalSceneBands({ grid, provider: 'inpe_bdc', items, opticalBands });
+const read = (items: StacItemRaw[], opticalBands?: 'all' | 'red_nir', withSwir?: boolean) =>
+	readCanonicalSceneBands({ grid, provider: 'inpe_bdc', items, opticalBands, withSwir });
 
 describe('leitura das bandas na grade canônica', () => {
 	beforeEach(() => {
@@ -86,6 +88,45 @@ describe('leitura das bandas na grade canônica', () => {
 		expect(Number.isNaN(result.blue[0])).toBe(true);
 		expect(Number.isNaN(result.green[0])).toBe(true);
 		expect(mocks.fromCustomClient).toHaveBeenCalledTimes(3);
+	});
+
+	it('sem pedir o SWIR, ele não é lido nem aparece no resultado', async () => {
+		const result = await read([makeItem('t1', { scl: CLEAN })]);
+
+		expect(result.swir1).toBeUndefined();
+		expect(result.swir2).toBeUndefined();
+		expect(mocks.fromCustomClient).toHaveBeenCalledTimes(5);
+	});
+
+	it('pedindo o SWIR, lê as duas bandas e calibra a reflectância como as demais', async () => {
+		const result = await read([makeItem('t1', { scl: CLEAN, swirDn: 3000 })], 'all', true);
+
+		expect(result.swir1![0]).toBeCloseTo(0.3, 4);
+		expect(result.swir2![399]).toBeCloseTo(0.3, 4);
+		expect(result.red[0]).toBeCloseTo(0.2, 4);
+		expect(mocks.fromCustomClient).toHaveBeenCalledTimes(7);
+	});
+
+	it('o SWIR acompanha o pixel escolhido no mosaico: vem da cena limpa, não da nublada', async () => {
+		const result = await read(
+			[makeItem('cloudy', { scl: CLOUD, swirDn: 1000 }), makeItem('clean', { scl: CLEAN, swirDn: 3000 })],
+			'all',
+			true,
+		);
+
+		expect(result.swir1![0]).toBeCloseTo(0.3, 4);
+	});
+
+	it('SWIR ilegível descarta o tile, e sem SWIR no item o erro é anotado', async () => {
+		const noRaster = { emptyRead: true } as const;
+
+		const unreadable = await read([makeItem('swir-empty', { scl: CLEAN, overrides: { B12: noRaster } })], 'all', true);
+		expect(unreadable.tileReports[0]!.status).toBe('optical_unreadable');
+
+		const item = makeItem('swir-missing', { scl: CLEAN });
+		delete item.assets!.B11;
+		const missing = await read([item], 'all', true);
+		expect(missing.tileReports[0]!.status).toBe('read_error');
 	});
 
 	it('mosaico: pixel limpo de outra cena vence a nuvem e, depois de limpo, não é mais trocado', async () => {

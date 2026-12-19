@@ -3,10 +3,14 @@ import {
 	AUTOMATIC_AREAS_NOTE,
 	automaticAreasBoxHtml,
 	buildAutomaticAreaRows,
+	countFeaturesNotReviewed,
 	damageHighlightHtml,
+	detectedHighlightHtml,
 	toBrazilianDate,
+	unreviewedNoticeHtml,
 } from '../src/utils/geo/cartography/areaStatements.js';
-import { summarizeAutomaticAreas } from '../src/utils/geo/cartography/automaticAreaSummary.js';
+import { buildPlateAreaBlockHtml } from '../src/utils/geo/cartography/plateAreaBlock.js';
+import { pickSuppressedComparison, summarizeAutomaticAreas } from '../src/utils/geo/cartography/automaticAreaSummary.js';
 
 const comparisons = [
 	{ fromYear: 2022, toYear: 2023, fromDate: '01/07/2022', toDate: '02/07/2023', deforestationHa: 3 },
@@ -91,5 +95,75 @@ describe('análise automática da carta', () => {
 
 		const plain = summarizeAutomaticAreas({ referenceDate: '2024', lotAreaHa: 100, comparisons, plan: { temporal, forestYear: 2020, clearingYear: 2021 } });
 		expect(plain.suppression).toEqual({ fromDate: '2020', toDate: '2021', areaHa: 7 });
+	});
+});
+
+describe('aviso de detecção automática não revisada', () => {
+	const notReviewed = { reviewStatus: 'auto_detected' };
+	const confirmed = { reviewStatus: 'confirmed' };
+	const suppression = { fromDate: '01/07/2022', toDate: '02/07/2023', areaHa: 3 };
+
+	it('conta só as marcações que ninguém confirmou nem descartou', () => {
+		expect(countFeaturesNotReviewed([notReviewed, confirmed, notReviewed, { reviewStatus: 'dismissed_noise' }])).toBe(2);
+		expect(countFeaturesNotReviewed([])).toBe(0);
+	});
+
+	it('o aviso só aparece quando há marcação sem revisão', () => {
+		expect(unreviewedNoticeHtml(0)).toBe('');
+		expect(unreviewedNoticeHtml(-1)).toBe('');
+		expect(unreviewedNoticeHtml(3)).toContain('Detecção automática não revisada');
+		expect(unreviewedNoticeHtml(3)).toContain('3 marcação(ões)');
+	});
+
+	it('aparece no destaque do desmatamento detectado e na caixa de áreas automáticas', () => {
+		expect(detectedHighlightHtml(suppression, 2)).toContain('Detecção automática não revisada');
+		expect(detectedHighlightHtml(suppression)).not.toContain('Detecção automática não revisada');
+		expect(detectedHighlightHtml(null, 2)).toBe('');
+		expect(automaticAreasBoxHtml([['a', 'b']], 2)).toContain('Detecção automática não revisada');
+		expect(automaticAreasBoxHtml([['a', 'b']])).not.toContain('Detecção automática não revisada');
+	});
+
+	it('a análise automática guarda a contagem, e sem o dado ela vale zero', () => {
+		const base = { plan: null, referenceDate: '2024', lotAreaHa: 100, comparisons };
+
+		expect(summarizeAutomaticAreas({ ...base, unreviewedCount: 4 }).unreviewedCount).toBe(4);
+		expect(summarizeAutomaticAreas(base).unreviewedCount).toBe(0);
+	});
+
+	it('o bloco de áreas da carta de uma execução também avisa', () => {
+		const bundle = (features: Array<{ reviewStatus: string }>) =>
+			({
+				aoiAreaHa: 100, validAnalyzedHa: 90, cloudMaskedHa: 10, deforestationHa: 5, degradationHa: 0, regrowthHa: 0, stableHa: 85,
+				t0AcquiredAt: new Date('2023-07-01T00:00:00Z'), t1AcquiredAt: new Date('2024-07-01T00:00:00Z'),
+				damage: null, activeFeatures: features,
+			}) as never;
+
+		expect(buildPlateAreaBlockHtml(bundle([notReviewed, confirmed]))).toContain('1 marcação(ões)');
+		expect(buildPlateAreaBlockHtml(bundle([confirmed]))).not.toContain('Detecção automática não revisada');
+	});
+});
+
+describe('qual comparação o destaque usa', () => {
+	const periods = [
+		{ fromYear: 2021, toYear: 2022 },
+		{ fromYear: 2022, toYear: 2023 },
+		{ fromYear: 2023, toYear: 2024 },
+	];
+
+	it('usa a comparação do período em que o desmate foi localizado', () => {
+		expect(pickSuppressedComparison({ forestYear: 2022, clearingYear: 2023 }, periods)).toBe(periods[1]);
+	});
+
+	it('sem esse período (ou sem plano), cai na comparação mais recente', () => {
+		expect(pickSuppressedComparison({ forestYear: 1999, clearingYear: 2000 }, periods)).toBe(periods[2]);
+		expect(pickSuppressedComparison(null, periods)).toBe(periods[2]);
+		expect(pickSuppressedComparison(undefined, [])).toBeUndefined();
+	});
+
+	it('na história anual, sem o período do desmate não há comparação de reserva', () => {
+		const temporal = { startYear: 2016, intervals: [], suppressedHa: 0, regrowthHa: 0 };
+
+		expect(pickSuppressedComparison({ temporal, forestYear: 2022, clearingYear: 2023 }, periods)).toBe(periods[1]);
+		expect(pickSuppressedComparison({ temporal, forestYear: 1999, clearingYear: 2000 }, periods)).toBeUndefined();
 	});
 });

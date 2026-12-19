@@ -10,15 +10,17 @@ const mocks = vi.hoisted(() => ({
 		findExportForDownloadById: vi.fn(), verifyArtifactBySha256: vi.fn(),
 	},
 	audit: { insert: vi.fn() },
+	runs: { countUnreviewedFeatures: vi.fn() },
 	cases: { findEmissionFields: vi.fn() },
 	events: { enqueueCartographyExportJob: vi.fn() },
 	storage: { getPrivateObjectStream: vi.fn() },
-	emission: { assertReadyForEmission: vi.fn() },
+	emission: { assertReadyForEmission: vi.fn(), assertDetectionsReviewed: vi.fn() },
 }));
 
 vi.mock('../src/config/dbConfig.js', () => ({ withTransaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work({})) }));
 vi.mock('../src/repository/exportRepository.js', () => ({ default: mocks.exports }));
 vi.mock('../src/repository/auditRepository.js', () => ({ default: mocks.audit }));
+vi.mock('../src/repository/runRepository.js', () => ({ default: mocks.runs }));
 vi.mock('../src/repository/caseRepository.js', () => ({ default: mocks.cases }));
 vi.mock('../src/repository/runEventsRepository.js', () => ({ default: mocks.events }));
 vi.mock('../src/repository/storageRepository.js', () => ({ storageRepository: mocks.storage }));
@@ -34,6 +36,7 @@ let service: ExportService;
 beforeEach(() => {
 	service = new ExportService({ enqueueExportJobFn: vi.fn(async () => 'job') });
 	mocks.exports.lockRunForExport.mockResolvedValue({ status: 'ready_for_review', hasExport: false, caseId: 'case-1' });
+	mocks.runs.countUnreviewedFeatures.mockResolvedValue(0);
 });
 afterEach(() => vi.clearAllMocks());
 
@@ -47,6 +50,25 @@ describe('pedido de exportação', () => {
 		expect(result).toEqual({ runId: RUN_ID, status: 'exporting', eventsUrl: `/api/v1/runs/${RUN_ID}/events` });
 		expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ paperFormat: 'A3', observations: 'vistoria feita', t0WaybackReleaseNum: 5, t1WaybackReleaseNum: null }));
 		expect(mocks.audit.insert.mock.calls[0]![0].metadata.hasObservations).toBe(true);
+	});
+
+	it('confere as marcações sem revisão da execução e registra na auditoria se o analista aceitou emitir assim', async () => {
+		mocks.runs.countUnreviewedFeatures.mockResolvedValue(5);
+
+		await service.requestExport({ runId: RUN_ID }, { acknowledgeUnreviewed: true }, actor, ctx);
+
+		expect(mocks.runs.countUnreviewedFeatures).toHaveBeenCalledWith([RUN_ID], expect.anything());
+		expect(mocks.emission.assertDetectionsReviewed).toHaveBeenCalledWith(5, true);
+		expect(mocks.audit.insert.mock.calls[0]![0].metadata).toMatchObject({ unreviewedFeatureCount: 5, acknowledgedUnreviewed: true });
+	});
+
+	it('quando a regra de revisão recusa, a execução não vai para exportando', async () => {
+		mocks.emission.assertDetectionsReviewed.mockImplementationOnce(() => {
+			throw new DomainError('ERR_EMISSION_BLOCKED', 'marcações sem revisão');
+		});
+
+		await expect(service.requestExport({ runId: RUN_ID }, {}, actor, ctx)).rejects.toMatchObject({ errorCode: 'ERR_EMISSION_BLOCKED' });
+		expect(mocks.exports.markRunExporting).not.toHaveBeenCalled();
 	});
 
 	it('aceita pedido sem corpo e observações vazias; sem fila própria usa a fila do Redis', async () => {

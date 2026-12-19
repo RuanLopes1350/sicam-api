@@ -10,6 +10,7 @@ import { fetchOsmRoads } from '../../utils/geo/osmRoadsClient.js';
 import { projectCoords } from '../../utils/geo/projRegistry.js';
 import cbersImageService, { buildCbersFrameRequest } from '../cbersImageService.js';
 import { epochDateLabel, sceneDateOfYear, sensorLabel, toJpegBuffer } from '../seriesPackageFormat.js';
+import { buildDetectedRings } from './detectedOutline.js';
 import type { FileCollector } from './packageFiles.js';
 import type { Bbox, LoadedSeries, Sheet } from './packageTypes.js';
 import type { SceneImageSet } from './sceneImages.js';
@@ -126,6 +127,7 @@ export async function buildMainSheetEntry(params: {
 				date: epochDateLabel(referenceEpoch?.acquiredAt, referenceYear),
 				subLabel: 'Ano de referência',
 			};
+	const detectedRings = buildDetectedRings(data);
 	const mapSvg = renderTemporalPanelSvg({
 		jpegDataUri: `data:image/jpeg;base64,${background.jpeg.toString('base64')}`,
 		widthPx: background.widthPx,
@@ -134,6 +136,7 @@ export async function buildMainSheetEntry(params: {
 		utmSrid: first.utmSrid,
 		aoiRings4674: images.aoiRings,
 		damageRings4674: images.damageRings,
+		detectedRings4674: detectedRings,
 		label: `${background.sensor.split(' ')[0]} · ${background.date}`,
 		subLabel: background.subLabel,
 		nameForClip: 'main',
@@ -149,6 +152,7 @@ export async function buildMainSheetEntry(params: {
 		referenceLabel: `Imagem do mapa: ${background.sensor}, ${background.date}. Coordenadas geográficas SIRGAS 2000; grade UTM nas folhas por ano.`,
 		outcomeLabel,
 		automaticAreas,
+		detectedOutlineShown: detectedRings !== undefined,
 	});
 	return { html, pngPath: 'carta_principal.png' };
 }
