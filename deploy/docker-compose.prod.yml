@@ -1,19 +1,24 @@
 # SICAM em servidor compartilhado (VPS com outros projetos).
 #
 # Cuidados para não atrapalhar quem já está no servidor:
-#   - Nenhuma porta fica aberta para a internet. A API e a tela só escutam em 127.0.0.1 e o proxy que já existe
-#     no servidor (nginx, Caddy, Traefik...) encaminha o tráfego. Banco, Redis e arquivos não têm porta no servidor.
-#   - Cada serviço tem teto de memória e de CPU. Se um passar do teto, só o container dele é reiniciado.
+#   - Nenhuma porta do SICAM é aberta no servidor. A API e a tela entram na rede do Traefik que já existe
+#     (rede_proxy) e ele encaminha o tráfego, com o certificado HTTPS. Banco, Redis e arquivos ficam numa rede interna.
+#   - Cada serviço tem teto de memória e de CPU e peso baixo de CPU: se o servidor estiver ocupado, os outros
+#     projetos passam na frente. Se um serviço passar do teto de memória, só o container dele é reiniciado.
 #   - O worker (o que mais gasta) fica com prioridade menor para o Linux sacrificar primeiro, se faltar memória.
 #   - Rede, volumes e nomes de container têm o prefixo sicam-prod, para não colidir com os outros projetos.
 #   - Os registros (logs) giram: no máximo 30 MB por serviço.
 #
 # Uso (dentro da pasta deploy, com ../sicam-front ao lado desta pasta do sicam-api):
 #   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#
+# Requisito: a rede externa rede_proxy (a do Traefik) já existir. Funciona em amd64 e em arm64.
 name: sicam-prod
 
 x-comum: &comum
   init: true
+  # Peso baixo (o padrão é 1024): só importa quando a máquina está ocupada, e aí os outros projetos têm preferência
+  cpu_shares: 256
   restart: unless-stopped
   security_opt: ["no-new-privileges:true"]
   logging:
@@ -35,6 +40,11 @@ x-banco: &banco
   NODE_ENV: production
   LOG_LEVEL: ${LOG_LEVEL:-info}
 
+# Etiquetas do Traefik: o domínio vem do .env.prod. O resolvedor de certificado e a entrada seguem o Traefik do servidor.
+x-traefik: &traefik
+  traefik.enable: "true"
+  traefik.docker.network: rede_proxy
+
 x-limites-da-analise: &limites
   MIN_AOI_AREA_HA: ${MIN_AOI_AREA_HA:-0.5}
   MAX_AOI_AREA_HA: ${MAX_AOI_AREA_HA:-5000}
@@ -46,7 +56,8 @@ x-limites-da-analise: &limites
 services:
   postgres:
     <<: *comum
-    image: postgis/postgis:16-3.4-alpine
+    build: { context: ./postgres }
+    image: sicam-prod-postgres:local
     container_name: sicam-prod-postgres
     environment:
       POSTGRES_USER: postgres
@@ -58,9 +69,9 @@ services:
     command: ["postgres", "-c", "shared_buffers=256MB", "-c", "effective_cache_size=768MB", "-c", "work_mem=16MB", "-c", "maintenance_work_mem=64MB", "-c", "max_connections=60"]
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./postgres-init-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
+      - ./postgres/init-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
     mem_limit: ${POSTGRES_MEM_LIMIT:-1g}
-    cpus: ${POSTGRES_CPUS:-1.5}
+    cpus: ${POSTGRES_CPUS:-0.75}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d sicam"]
       interval: 10s
@@ -82,7 +93,7 @@ services:
     cap_drop: ["ALL"]
     cap_add: ["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE"]
     mem_limit: ${REDIS_MEM_LIMIT:-384m}
-    cpus: 0.5
+    cpus: 0.25
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -92,14 +103,14 @@ services:
   # Armazenamento de arquivos privado (compatível com S3): cartas, pacotes, imagens guardadas
   s3:
     <<: *comum
-    image: chrislusf/seaweedfs:latest
+    image: chrislusf/seaweedfs:4.58
     container_name: sicam-prod-s3
     command: ["server", "-dir=/data", "-s3", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json"]
     volumes:
       - s3_data:/data
       - ./secrets/s3.json:/etc/seaweedfs/s3.json:ro
     mem_limit: ${S3_MEM_LIMIT:-768m}
-    cpus: 1
+    cpus: 0.5
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status || exit 1"]
       interval: 10s
@@ -148,11 +159,19 @@ services:
       FRONTEND_ORIGIN: ${SICAM_PUBLIC_URL:?defina no .env.prod}
       API_PROBLEM_BASE_URI: ${SICAM_PUBLIC_URL}/problems
       NODE_OPTIONS: --max-old-space-size=512
-    ports:
-      - "127.0.0.1:${API_HOST_PORT:-13333}:3333"
+    networks: [default, rede_proxy]
+    labels:
+      <<: *traefik
+      traefik.http.routers.sicam-api.rule: Host(`${SICAM_DOMAIN:?defina no .env.prod}`) && PathPrefix(`/api`)
+      traefik.http.routers.sicam-api.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.sicam-api.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.sicam-api.service: sicam-api-svc
+      # Mais prioridade que a tela, que responde por todo o resto do domínio
+      traefik.http.routers.sicam-api.priority: "100"
+      traefik.http.services.sicam-api-svc.loadbalancer.server.port: "3333"
     cap_drop: ["ALL"]
     mem_limit: ${API_MEM_LIMIT:-768m}
-    cpus: ${API_CPUS:-1}
+    cpus: ${API_CPUS:-0.5}
     pids_limit: 256
     depends_on:
       postgres: { condition: service_healthy }
@@ -173,7 +192,7 @@ services:
       WORKER_GEO_CONCURRENCY: ${WORKER_GEO_CONCURRENCY:-1}
       NODE_OPTIONS: --max-old-space-size=1536
     mem_limit: ${WORKER_MEM_LIMIT:-3g}
-    cpus: ${WORKER_CPUS:-2}
+    cpus: ${WORKER_CPUS:-1.5}
     pids_limit: 768
     # Se faltar memória no servidor, o Linux escolhe este serviço antes dos outros projetos
     oom_score_adj: 500
@@ -198,12 +217,23 @@ services:
       NODE_ENV: production
       PORT: "5173"
       HOSTNAME: 0.0.0.0
-    ports:
-      - "127.0.0.1:${WEB_HOST_PORT:-15173}:5173"
+    networks: [default, rede_proxy]
+    labels:
+      <<: *traefik
+      traefik.http.routers.sicam-web.rule: Host(`${SICAM_DOMAIN}`)
+      traefik.http.routers.sicam-web.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.sicam-web.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.sicam-web.service: sicam-web-svc
+      traefik.http.services.sicam-web-svc.loadbalancer.server.port: "5173"
     cap_drop: ["ALL"]
     mem_limit: ${WEB_MEM_LIMIT:-384m}
-    cpus: 0.5
+    cpus: 0.25
     pids_limit: 128
+
+networks:
+  # Rede do Traefik do servidor (já existe, criada por quem subiu o Traefik)
+  rede_proxy:
+    external: true
 
 volumes:
   postgres_data:

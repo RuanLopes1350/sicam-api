@@ -42,6 +42,11 @@ ADMIN_PASSWORD="$(random_token 10)Aa1!"
 cat > "$HERE/.env.prod" <<ENV
 # Gerado por gerar-segredos.sh em $(date -u +%Y-%m-%dT%H:%M:%SZ). Não coloque este arquivo no git.
 SICAM_PUBLIC_URL=$PUBLIC_URL
+# Só o domínio, sem https:// (usado nas regras do Traefik)
+SICAM_DOMAIN=${PUBLIC_URL#https://}
+# Entrada e resolvedor de certificado do Traefik do servidor (confira no comando do container do Traefik)
+TRAEFIK_ENTRYPOINT=websecure
+TRAEFIK_CERTRESOLVER=letsencrypt
 
 POSTGRES_SUPERUSER_PASSWORD=$(random_token 24)
 APP_MIGRATOR_PASSWORD=$(random_token 24)
@@ -57,13 +62,9 @@ SEED_ADMIN_EMAIL=$ADMIN_EMAIL
 SEED_ADMIN_NAME=$ADMIN_NAME
 SEED_ADMIN_PASSWORD=$ADMIN_PASSWORD
 
-# Portas só no 127.0.0.1 do servidor (o proxy encaminha para elas). Mude se alguma já estiver em uso.
-API_HOST_PORT=13333
-WEB_HOST_PORT=15173
-
-# Tetos de uso. Servidor com 4 GB: WORKER_MEM_LIMIT=2g e POSTGRES_MEM_LIMIT=768m.
+# Tetos de uso. Servidor de 2 vCPU e 16 GB: o worker usa até 1,5 CPU e 3 GB. Com 4 GB no total: WORKER_MEM_LIMIT=2g.
 WORKER_MEM_LIMIT=3g
-WORKER_CPUS=2
+WORKER_CPUS=1.5
 WORKER_GEO_CONCURRENCY=1
 MAX_AOI_AREA_HA=5000
 MAX_ACTIVE_RUNS_PER_USER=2
