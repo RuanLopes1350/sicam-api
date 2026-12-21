@@ -97,10 +97,6 @@ export async function buildTemporalPanels(
 		const forestCoverPct = numberOrNull(epoch?.forestCoverPct);
 		const sharpImage = images.sharpByYear.get(year);
 		const analysisDate = epochDateLabel(epoch?.acquiredAt, year);
-		// Sem imagem de 2 m limpa o ano não entra no quadro: a Sentinel-2 ampliada sairia borrada
-		if (!sharpImage && images.requireSharp) {
-			continue;
-		}
 
 		// Com imagem de 2 m, o quadro mostra ela; a Sentinel-2 (10 m) só alimenta o cálculo da mata
 		let jpg: Buffer;

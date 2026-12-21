@@ -8,7 +8,7 @@ import { composeWaybackUtmFramePng } from '../utils/geo/cartography/waybackPlate
 import { discoverLocalWaybackVintages, type WaybackVintageItem } from '../utils/geo/waybackClient.js';
 import cbersImageService, { buildCbersFrameRequest, type CbersImageService } from './cbersImageService.js';
 import type { Bbox } from './seriesPackage/packageTypes.js';
-import { cropSharpImage, type SharpYearImage } from './seriesPackage/sharpImages.js';
+import { cropSharpImage, WAYBACK_SOURCE_LABEL, type SharpYearImage } from './seriesPackage/sharpImages.js';
 
 // Lado maior de até 4096 px (~0,6 m/px numa moldura de 2,5 km)
 const MAX_SIDE_PX = 4096;
@@ -26,7 +26,7 @@ export interface HighResResult {
 	files: PackageFile[];
 	items: Array<Record<string, unknown>>;
 	notes: string[];
-	// Imagens de 2 m de cada ano (só CBERS), usadas no quadro temporal e nas pranchas
+	// Imagem nítida de cada ano (CBERS de 2 m ou, na falta, Wayback), usada no quadro temporal e nas pranchas
 	images: Map<number, SharpYearImage>;
 }
 
@@ -75,6 +75,27 @@ async function buildYearFiles(year: number, png: Buffer, frame: SceneFrame, aoiR
 	return { mainFile: `${base}.jpg`, files };
 }
 
+// Só baixa (e guarda no cache) a imagem de 2 m de cada ano, sem montar arquivo nenhum. É o aquecimento do cache: quando
+// o pacote for gerado, os recortes já estão guardados. Devolve quantos anos tinham imagem. Falha de um ano não para os outros.
+export async function prefetchCbersImages(
+	input: Pick<HighResInput, 'years' | 'dateOfYear' | 'utmSrid'> & { fetchBboxUtm: Bbox },
+	deps: Pick<HighResDependencies, 'cbers'> = DEFAULT_DEPENDENCIES,
+): Promise<number> {
+	const request = buildCbersFrameRequest(input.utmSrid, input.fetchBboxUtm);
+	let found = 0;
+	for (const year of input.years) {
+		try {
+			const image = await deps.cbers.findImage({ choice: 'auto', request, targetDate: input.dateOfYear(year) });
+			if (image) {
+				found++;
+			}
+		} catch (error) {
+			logger.warn({ err: error, year }, 'Aquecimento da imagem de 2 m falhou para um ano; o pacote tenta de novo.');
+		}
+	}
+	return found;
+}
+
 async function addFromCbers(year: number, input: HighResInput, deps: HighResDependencies, result: HighResResult): Promise<boolean> {
 	const fetchBbox = input.fetchBboxUtm ?? input.frame.bboxUtm;
 	const request = buildCbersFrameRequest(input.utmSrid, fetchBbox);
@@ -120,6 +141,12 @@ function vintageTime(vintage: WaybackVintageItem): number {
 	return Number.isFinite(effective) ? effective : Date.parse(vintage.releaseDate);
 }
 
+// Data da foto da safra (não a da publicação): a da captura, senão a efetiva, senão a de lançamento
+function vintagePhotoDate(vintage: WaybackVintageItem): string {
+	const valid = [vintage.captureDate, vintage.effectiveDate, vintage.releaseDate].find((date) => date && Number.isFinite(Date.parse(date)));
+	return (valid as string).slice(0, 10);
+}
+
 function closestVintage(vintages: readonly WaybackVintageItem[], targetMs: number) {
 	let best: WaybackVintageItem | null = null;
 	let gapMs = Number.POSITIVE_INFINITY;
@@ -146,7 +173,9 @@ async function addFromWayback(
 		return;
 	}
 
-	const [west, south, east, north] = input.frame.bboxUtm;
+	// Como o CBERS, baixa uma vez a moldura que cobre as imagens avulsas e a prancha; cada uso recorta a sua parte
+	const fetchBbox = input.fetchBboxUtm ?? input.frame.bboxUtm;
+	const [west, south, east, north] = fetchBbox;
 	const longSideM = Math.max(east - west, north - south);
 	const pixelSizeM = Math.max(0.3, longSideM / MAX_SIDE_PX);
 	const widthPx = Math.max(64, Math.round((east - west) / pixelSizeM));
@@ -161,7 +190,7 @@ async function addFromWayback(
 				maxZoom: zoom,
 				maxTiles: 900,
 				utmSrid: input.utmSrid,
-				mapBboxUtm: input.frame.bboxUtm,
+				mapBboxUtm: fetchBbox,
 				targetWidthPx: widthPx,
 				targetHeightPx: heightPx,
 			});
@@ -175,15 +204,29 @@ async function addFromWayback(
 		return;
 	}
 
-	const frame = { ...input.frame, widthPx, heightPx, upscale: 4 };
-	const { mainFile, files } = await buildYearFiles(year, composed.buffer, frame, input.aoiRings);
+	const captureDate = vintagePhotoDate(match.vintage);
+	const sharpImage: SharpYearImage = {
+		png: composed.buffer,
+		bboxUtm: fetchBbox,
+		widthPx,
+		heightPx,
+		sensor: WAYBACK_SOURCE_LABEL,
+		acquiredAt: captureDate,
+		sceneId: `wayback-${match.vintage.releaseNum}`,
+		cloudPct: 0,
+	};
+	result.images.set(year, sharpImage);
+
+	const cropped = await cropSharpImage(sharpImage, input.frame.bboxUtm);
+	const frame = { ...input.frame, widthPx: cropped.widthPx, heightPx: cropped.heightPx };
+	const { mainFile, files } = await buildYearFiles(year, cropped.png, frame, input.aoiRings);
 	result.files.push(...files);
 	result.items.push({
 		year,
 		file: mainFile,
 		source: 'Esri Wayback (World Imagery)',
-		widthPx,
-		heightPx,
+		widthPx: cropped.widthPx,
+		heightPx: cropped.heightPx,
 		pixelSizeM: Number(pixelSizeM.toFixed(3)),
 		tileZoom: composed.zoom,
 		wayback: {
@@ -195,6 +238,9 @@ async function addFromWayback(
 		},
 		gapDaysToSentinel: Math.round(match.gapMs / DAY_MS),
 	});
+	result.notes.push(
+		`${year}: sem imagem CBERS de 2 m limpa sobre o lote (o satélite não cobria o período ou a cena tinha nuvem); usada a imagem do Esri Wayback (${match.vintage.providerLabel}, fonte de ${match.vintage.resolutionM} m, foto de ${captureDate}).`,
+	);
 }
 
 export async function buildHighResImages(
@@ -204,6 +250,7 @@ export async function buildHighResImages(
 	const result: HighResResult = { files: [], items: [], notes: [], images: new Map() };
 	// O catálogo do Wayback só é consultado se algum ano ficar sem CBERS
 	let vintages: readonly WaybackVintageItem[] | null = null;
+	let waybackDown = false;
 
 	for (const year of input.years) {
 		const started = Date.now();
@@ -212,8 +259,8 @@ export async function buildHighResImages(
 		if (found) {
 			continue;
 		}
-		result.notes.push(`${year}: sem imagem CBERS de 2 m limpa sobre o lote; o ano não aparece no quadro nem nas pranchas (a Sentinel-2 de 10 m só entra no cálculo da mata).`);
-		if (!input.useWayback) {
+		if (!input.useWayback || waybackDown) {
+			result.notes.push(`${year}: sem imagem CBERS de 2 m limpa sobre o lote e o Wayback ${waybackDown ? 'está fora do ar' : 'está desligado'}.`);
 			continue;
 		}
 		try {
@@ -223,9 +270,10 @@ export async function buildHighResImages(
 			}
 			await addFromWayback(year, vintages, input, deps, result);
 		} catch (error) {
-			result.notes.push('Imagens de alta resolução indisponíveis (catálogo Wayback fora do ar).');
+			result.notes.push(`${year}: sem imagem CBERS de 2 m limpa sobre o lote e o catálogo Wayback está fora do ar.`);
 			logger.warn({ err: error }, 'Alta resolução Wayback indisponível na exportação da série.');
-			break;
+			// Os próximos anos ainda procuram o CBERS; só o Wayback deixa de ser tentado
+			waybackDown = true;
 		}
 	}
 	return result;

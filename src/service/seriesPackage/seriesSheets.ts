@@ -171,7 +171,7 @@ export async function buildVerificationSheets(
 		);
 		sheets.push({ html, pngPath: `anos/${year}/${year}_verificacao.png` });
 	}
-	for (const { run, bundle, from, to } of data.comparisons.filter((comparison) => hasImage(comparison.to.year))) {
+	for (const { run, bundle, from, to } of data.comparisons) {
 		const html = buildComparisonSheet(
 			common,
 			{

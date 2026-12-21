@@ -1,79 +1,96 @@
-# SICAM numa VPS compartilhada com outros projetos
+# SICAM na VPS Oracle (ARM64, Traefik, compartilhada com outros projetos)
 
-Este roteiro põe o SICAM num servidor Linux que já hospeda outros sistemas em produção, sem atrapalhá-los. Tudo roda em Docker, isolado, com teto de memória e de CPU, e nenhuma porta do SICAM fica aberta para a internet: o Traefik que já existe no servidor encaminha o tráfego e cuida do certificado HTTPS.
+Este roteiro segue o padrão da VPS Oracle: Traefik v3 na frente, rede `rede_proxy`, etiquetas `traefik.*` e `kuma.*`, limites de recursos, `no-new-privileges`, logs com rotação e redes internas para banco e Redis. O SICAM não abre nenhuma porta no servidor.
 
-Os arquivos ficam na pasta `deploy/` do `sicam-api`. O compose `deploy/docker-compose.prod.yml` foi testado de ponta a ponta: subida limpa, primeiro administrador, importação do IBGE, uma série de 3 anos e a geração do pacote com PDF, PNGs e zip, mais o backup.
+Os arquivos ficam na pasta `deploy/` do `sicam-api`. O compose foi testado de ponta a ponta atrás de um Traefik local com os mesmos argumentos do da VPS: subida limpa, primeiro administrador, importação do IBGE, série de 3 anos, pacote ZIP e PDF, canal de tempo real e backup.
 
-## Medidas feitas no teste
+## Estado do servidor de destino
+
+Conferido em 19/12/2026, só leitura: Ubuntu em arm64 (Neoverse-N1), 2 vCPU, 16 GB de memória com cerca de 12 GB livres, 130 GB de disco livres, carga média 0,3, Docker 29 com Compose v5, 16 containers rodando.
+
+- **A CPU é o recurso escasso, não a memória.** Os 2 vCPU são divididos com todos os projetos. Por isso o worker fica limitado a 1,5 CPU, o banco a 0,75 e a API a 0,5, todos com peso baixo (`cpu_shares` 256, o padrão é 1024): com o servidor ocupado, os outros projetos passam na frente. A carta demora mais que numa máquina maior, mas não tira CPU de ninguém.
+- **ARM:** a imagem oficial `postgis/postgis` não existe para arm64. O banco é construído por `deploy/postgres/Dockerfile` (PostgreSQL 16 oficial com o PostGIS do Debian). SeaweedFS, Redis e Node têm versão arm64.
+
+## Medidas feitas no teste (amd64, para ter uma referência)
 
 | Etapa | Resultado |
 |---|---|
-| Análise de uma série de 3 anos (9 ha) | cerca de 1,5 minuto, worker abaixo de 260 MB |
-| Pacote da série (cache frio, baixando do INPE) | 153 s, worker com pico de 1 GB, Node com pico de 572 MB |
-| Parado, sem ninguém usando | worker 700 MB (o Chromium fica aberto), API 136 MB, banco 100 MB, tela 87 MB, arquivos 343 MB, Redis 6 MB |
-| Espaço em disco | imagens Docker cerca de 6 GB (a do worker tem 3 GB por causa do Chromium), mais os dados |
+| Análise de uma série de 6 anos (9 ha), uma comparação por vez | 77 s em média |
+| A mesma, com 3 comparações e 4 anos em paralelo | 48 s em média (38% menos), worker abaixo de 300 MB |
+| Pacote da série, cache frio (baixando do INPE) | 153 s para 3 anos e 531 s para 6 anos, worker com pico de 1 GB, Node com pico de 733 MB |
+| Pacote da série depois do aquecimento do cache | 81 s para 6 anos (imagens de 2 m em 2,7 s) |
+| Tudo parado, sem uso | cerca de 1,3 GB somados |
+| Imagens Docker | cerca de 6 GB (a do worker tem 3 GB por causa do Chromium) |
 
-## O que protege os outros projetos do servidor
+Na VPS, com 1,5 CPU para o worker, espere o pacote levar mais tempo que isso.
+
+## O que protege os outros projetos
 
 | Cuidado | Como |
 |---|---|
-| Nenhuma porta aberta no servidor | API e tela entram só na rede `rede_proxy` do Traefik, por etiquetas. Banco, Redis e arquivos ficam numa rede interna do SICAM. |
+| Nenhuma porta aberta no servidor | API e tela entram só na `rede_proxy`, por etiquetas do Traefik. |
+| Redes internas | Banco, Redis e arquivos ficam em redes com `internal: true`, sem internet. Só API e worker têm uma rede com saída. |
 | Teto de memória e CPU | Cada serviço tem limite. Passou do teto de memória, só o container dele reinicia. Ajuste no `.env.prod`. |
-| Peso baixo de CPU | Todos os serviços têm `cpu_shares` 256 (o padrão é 1024). Com o servidor ocupado, os outros projetos passam na frente. |
-| Prioridade do worker | O worker (o que mais gasta) é o primeiro a ser sacrificado pelo Linux se faltar memória (`oom_score_adj`). |
-| Uma análise por vez | `WORKER_GEO_CONCURRENCY=1`. Pedidos extras esperam na fila em vez de disputar memória. |
+| Peso baixo de CPU | `cpu_shares` 256 em todos os serviços. |
+| Prioridade do worker | É o primeiro a ser sacrificado pelo Linux se faltar memória (`oom_score_adj` 500). |
+| Poucas análises ao mesmo tempo | `WORKER_GEO_CONCURRENCY=3` comparações e `SERIES_EPOCH_CONCURRENCY=4` anos por vez. São quase só espera de rede, então custam pouca CPU. Pedidos extras esperam na fila. Em servidor menor, diminua. |
 | Limite de uso por pessoa | `MAX_ACTIVE_RUNS_PER_USER=2` e área máxima do lote `MAX_AOI_AREA_HA=5000`. |
-| Nomes sem colisão | Containers, rede e volumes com prefixo `sicam-prod`. Nenhum nome comum como `postgres` ou `redis`. |
+| Nomes sem colisão | Containers, redes e volumes com prefixo `sicam-prod`. |
 | Registros limitados | No máximo 30 MB de log por serviço. |
-| Sem senha de exemplo | Em produção a API se recusa a subir com as senhas de exemplo do repositório público. O comando do primeiro administrador também. |
+| Monitoramento | Etiquetas `kuma.*`: o AutoKuma cria sozinho os monitores de cada container e das URLs da tela e da API no Uptime Kuma. |
+| Sem senha de exemplo | Em produção a API se recusa a subir com as senhas de exemplo do repositório público, e o comando do primeiro administrador também. |
 | Documentação da API fechada | A rota `/docs` fica desligada em produção. |
-
-## Servidor de destino: 2 vCPU, 16 GB, ARM, Traefik
-
-Estado conferido em 19/12/2026, só leitura: Ubuntu em arm64 (Neoverse-N1), 2 vCPU, 16 GB de memória com cerca de 12 GB livres, 130 GB de disco livres, carga média 0,3, Docker 29 com Compose v5, 16 containers rodando e o Traefik v3 com a rede `rede_proxy`, a entrada `websecure` e o resolvedor `letsencrypt`.
-
-- **ARM:** a imagem oficial `postgis/postgis` não existe para arm64. Por isso o banco é construído por `deploy/postgres/Dockerfile` (PostgreSQL 16 oficial com o PostGIS do Debian). SeaweedFS, Redis e Node têm versão arm64, e os módulos nativos do SICAM (sharp, argon2, ONNX, Next.js) têm binário arm64. **Não foi possível testar em ARM aqui**: a primeira construção na VPS é o teste real do Chromium do worker em ARM.
-- **CPU é o recurso escasso, não a memória.** Com 2 vCPU divididos com os outros projetos, o worker fica limitado a 1,5 CPU e com peso baixo. A carta demora mais que numa máquina maior, mas não tira CPU dos outros.
-- **Construir as imagens** usa os 2 núcleos por alguns minutos (a do worker tem 3 GB). Faça fora do horário de uso. Quem já constrói imagens arm64 no próprio computador e publica no Docker Hub pode fazer o mesmo aqui, o que poupa a VPS.
-
-## Requisitos
-
-- Linux (amd64 ou arm64) com Docker, Docker Compose v2 e a rede externa `rede_proxy` do Traefik.
-- Mínimo para poucos testadores: 2 vCPU, 4 GB de memória, 40 GB de disco. Com 4 GB, no `.env.prod` use `WORKER_MEM_LIMIT=2g` e `POSTGRES_MEM_LIMIT=768m`.
-- Recomendado: 4 vCPU, 8 GB de memória.
-- Um endereço (por exemplo `sicam.seudominio.com.br`) apontando para o servidor, com HTTPS. O login usa cookie seguro e só funciona em HTTPS.
-- Saída para a internet: o SICAM baixa imagens do INPE, do catálogo da AWS e do ArcGIS Wayback, e a malha do IBGE.
 
 ## Passo a passo
 
-1. Baixe os dois repositórios lado a lado:
-   `mkdir -p ~/sicam && cd ~/sicam` e `git clone` do `sicam-api` e do `sicam-front` (use a branch combinada).
-2. Gere as senhas e chaves, uma única vez:
-   `cd sicam-api/deploy && ./gerar-segredos.sh https://sicam.seudominio.com.br seu@email.com "Seu Nome"`
-   Anote a senha inicial que aparecer. Os arquivos `.env.prod` e `secrets/s3.json` ficam só no servidor (estão no `.gitignore`).
-3. Confira no `.env.prod` o `SICAM_DOMAIN` e, se o seu Traefik usar outros nomes, `TRAEFIK_ENTRYPOINT` (padrão `websecure`) e `TRAEFIK_CERTRESOLVER` (padrão `letsencrypt`).
-4. Suba tudo: `docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build`. A primeira vez demora (compila as imagens).
-5. Crie o primeiro administrador:
-   `docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm tarefas node dist/seeds/index.js`
-6. Importe a malha de municípios (Rondônia): `... run --rm tarefas node dist/scripts/ibgeImport.cli.js --uf=RO`
-7. O Traefik encontra o SICAM pelas etiquetas do compose: `/api` vai para a API e o resto do domínio vai para a tela. Não há nada a configurar no proxy. Crie antes o registro DNS do domínio apontando para a VPS. O primeiro acesso pode levar alguns segundos enquanto o certificado é emitido.
-8. Abra o endereço, entre com o administrador e troque a senha. Cadastre as pessoas que vão testar. Quem cria casos precisa do papel de analista (o administrador não cria casos).
-9. Teste: `docker compose -f docker-compose.prod.yml --env-file .env.prod ps` deve mostrar tudo "healthy" ou "running".
+### 1. No seu computador: construir as imagens ARM
+
+A VPS tem só 2 núcleos, então as imagens são construídas aqui, com emulação de ARM (QEMU), e levadas prontas.
+
+1. Ative a emulação uma vez (precisa de permissão para containers privilegiados; não sobrevive a reinício do computador):
+   `docker run --rm --privileged multiarch/qemu-user-static --reset -p yes`
+2. Coloque os dois repositórios lado a lado, na branch combinada.
+3. Rode `deploy/construir-arm64.sh`. Ele constrói as quatro imagens (banco, API, worker e tela), confere se os módulos nativos carregam em ARM e gera `~/sicam-imagens-arm64.tar.gz`. Sob emulação, demora bastante (a API sozinha levou cerca de 6 minutos).
+
+### 2. Levar à VPS (passo seu)
+
+O script mostra os dois comandos no final: `scp` do arquivo para `/home/ubuntu/documents/docker_compose_files/sicam/` e `docker load` na VPS. Nada vai para o Docker Hub.
+
+### 3. Na VPS: preparar
+
+1. Copie a pasta `deploy/` do repositório para `/home/ubuntu/documents/docker_compose_files/sicam/` (junto com as imagens).
+2. No DNS (Cloudflare), crie o registro `A` do domínio do SICAM apontando para o IP da VPS. Com o proxy da Cloudflare ligado, o modo SSL/TLS deve ser Full ou Full (strict).
+3. Gere as senhas e chaves, uma única vez:
+   `./gerar-segredos.sh https://sicam.seudominio.com.br seu@email.com "Seu Nome"`
+   Anote a senha inicial. `.env.prod` e `secrets/s3.json` ficam só no servidor (estão no `.gitignore`).
+4. Confira no `.env.prod`: `SICAM_DOMAIN`, `IMAGE_TAG=arm64`, `TRAEFIK_ENTRYPOINT=websecure` e `TRAEFIK_CERTRESOLVER=letsencrypt`.
+
+### 4. Na VPS: subir
+
+1. `docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --no-build`
+2. Primeiro administrador: `docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm tarefas node dist/seeds/index.js`
+3. Malha de municípios de Rondônia: `... run --rm tarefas node dist/scripts/ibgeImport.cli.js --uf=RO`
+4. Abra o endereço. O primeiro acesso pode levar alguns segundos enquanto o certificado é emitido (`docker logs traefik_proxy --tail=100`). Entre com o administrador e troque a senha.
+5. Cadastre as pessoas que vão testar. Quem cria casos precisa do papel de analista (o administrador não cria casos).
+6. Confira: `docker compose -f docker-compose.prod.yml --env-file .env.prod ps` deve mostrar tudo "healthy" ou "running". Cerca de 15 segundos depois, os monitores aparecem no Uptime Kuma (`docker logs autokuma_discovery --tail=50`).
 
 ## Dia a dia
 
-- Ver o que está acontecendo: `docker compose -f docker-compose.prod.yml --env-file .env.prod logs --tail 100 worker` (troque `worker` por `api`).
-- Consumo: `docker stats --no-stream` mostra memória e CPU de cada container.
-- Parar sem apagar nada: `... stop`. Subir de novo: `... up -d`.
-- Atualizar: faça backup, `git pull` nos dois repositórios e repita o comando do passo 4. As migrações do banco rodam sozinhas antes da API subir.
-- Backup (banco e arquivos, criptografado), com os nomes dos containers de produção (o script usa `docker exec`, então rode no servidor):
+- Registros: `docker compose -f docker-compose.prod.yml --env-file .env.prod logs --tail 100 worker` (troque `worker` por `api`).
+- Consumo: `docker stats --no-stream`.
+- Parar sem apagar nada: `... stop`. Subir de novo: `... up -d --no-build`.
+- Atualizar: construa as imagens de novo no seu computador, leve à VPS, faça backup e repita o passo 4.1. As migrações do banco rodam sozinhas antes da API subir.
+- Backup (banco e arquivos, criptografado), no servidor:
   `BACKUP_PASSPHRASE_FILE=$HOME/segredos/backup.txt BACKUP_DIR=$HOME/sicam-backups POSTGRES_CONTAINER=sicam-prod-postgres S3_CONTAINER=sicam-prod-s3 bash infra/backup/backup.sh`
-  Agende no `crontab` e copie os arquivos para fora do servidor. Os detalhes de guarda e restauração estão em `docs/INSTALACAO_E_ATUALIZACAO.md` (Parte 6).
+  Agende no `crontab` e copie os arquivos para fora do servidor. Guarda e restauração: `docs/INSTALACAO_E_ATUALIZACAO.md` (Parte 6).
 - Remover tudo (apaga os dados): `... down -v`.
 
 ## O que esperar na primeira vez
 
-- A primeira série de uma área nova é lenta (alguns minutos), porque baixa as imagens de 2 m do INPE, que limita a 3 conexões e cerca de 700 KB/s no total. A segunda geração da mesma área é bem mais rápida, pois o recorte fica guardado.
-- Esse cache cresce com o uso (centenas de MB por dezenas de áreas). Acompanhe o disco com `docker system df`.
-- O modelo de aprendizado de máquina não vai nesta primeira implantação: a detecção é só por NDVI, que é o método medido e validado.
+- **ARM real:** o worker e o Chromium em ARM só foram verificados por emulação. A primeira subida na VPS é o teste real; se a carta falhar, os registros do worker dizem o motivo.
+- **Aquecimento do cache:** assim que a análise de uma série termina, o worker baixa as imagens de 2 m do INPE em segundo plano, enquanto a pessoa revisa as marcações. O INPE limita a 3 conexões e cerca de 700 KB/s, então isso leva de 7 a 13 minutos para 6 anos, mas o pacote pedido depois sai em cerca de 1,5 minuto. Quem pedir o pacote antes de o aquecimento terminar espera só o que faltar (os dois dividem o mesmo download). Só um aquecimento roda por vez; ele só vale para o foco no lote, o padrão.
+- **Primeira série de uma área nova, sem revisão antes do pacote:** continua levando alguns minutos pelo mesmo motivo.
+- **Limite de séries por IP:** a criação de série aceita 5 por hora por endereço. Atrás de proxy da Cloudflare, vários testadores podem aparecer como o mesmo endereço e dividir esse limite.
+- **Disco:** esse cache cresce com o uso (centenas de MB por dezenas de áreas). Acompanhe com `docker system df`.
+- **Modelo de aprendizado de máquina:** não vai nesta primeira implantação. A detecção é só por NDVI, que é o método medido e validado. A biblioteca do modelo só é carregada se ele for ligado.
 - Nenhum dado pessoal vai para serviços externos. As consultas externas levam só coordenadas e datas de imagens.

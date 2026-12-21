@@ -38,6 +38,9 @@ const WAYBACK_TILEMAP_BASE_URL =
 
 const CATALOG_CACHE_TTL_MS = 60 * 60 * 1000;
 const LOCAL_VINTAGE_CACHE_TTL_MS = 30 * 60 * 1000;
+// A consulta da data da foto é repetida quando a rede falha, para a safra não perder a data nem ser descartada à toa
+const METADATA_RETRIES = 2;
+const METADATA_RETRY_DELAY_MS = 400;
 
 let catalogCache: { expiresAt: number; entries: WaybackCatalogEntry[] } | null = null;
 const localVintageCache = new Map<
@@ -253,19 +256,25 @@ async function fetchTileMapNode(
 	return (await response.json()) as ArcGisTileMapResponse;
 }
 
+interface CaptureMetadata {
+	captureDate: string | null;
+	resolutionM: number | null;
+	providerLabel: string | null;
+	// Verdadeiro quando a consulta não obteve resposta (rede ou servidor), diferente de "sem dado neste ponto"
+	failed: boolean;
+}
+
+const NO_METADATA = { captureDate: null, resolutionM: null, providerLabel: null } as const;
+
 async function queryReleaseCaptureMetadata(
 	entry: WaybackCatalogEntry,
 	lon: number,
 	lat: number,
 	zoom: number,
 	safeFetchOptions?: SafeFetchOptions,
-): Promise<{
-	captureDate: string | null;
-	resolutionM: number | null;
-	providerLabel: string | null;
-}> {
+): Promise<CaptureMetadata> {
 	if (!entry.metadataLayerUrl) {
-		return { captureDate: null, resolutionM: null, providerLabel: null };
+		return { ...NO_METADATA, failed: false };
 	}
 
 	const layerIdx = Math.max(0, Math.min(13, 23 - zoom));
@@ -283,14 +292,14 @@ async function queryReleaseCaptureMetadata(
 			},
 		);
 		if (!response.ok) {
-			return { captureDate: null, resolutionM: null, providerLabel: null };
+			return { ...NO_METADATA, failed: true };
 		}
 		const payload = (await response.json()) as {
 			features?: Array<{ attributes?: Record<string, unknown> }>;
 		};
 		const attrs = payload.features?.[0]?.attributes;
 		if (!attrs) {
-			return { captureDate: null, resolutionM: null, providerLabel: null };
+			return { ...NO_METADATA, failed: false };
 		}
 
 		const captureDate =
@@ -304,10 +313,26 @@ async function queryReleaseCaptureMetadata(
 		const providerParts = [desc, niceName].filter(Boolean);
 		const providerLabel = providerParts.length > 0 ? providerParts.join(' · ') : null;
 
-		return { captureDate, resolutionM, providerLabel };
+		return { captureDate, resolutionM, providerLabel, failed: false };
 	} catch {
-		return { captureDate: null, resolutionM: null, providerLabel: null };
+		return { ...NO_METADATA, failed: true };
 	}
+}
+
+// Repete a consulta enquanto ela falhar por erro de rede ou de servidor (a ausência de dado no ponto não é falha)
+async function queryCaptureMetadataWithRetries(
+	entry: WaybackCatalogEntry,
+	lon: number,
+	lat: number,
+	zoom: number,
+	safeFetchOptions?: SafeFetchOptions,
+): Promise<CaptureMetadata> {
+	let meta = await queryReleaseCaptureMetadata(entry, lon, lat, zoom, safeFetchOptions);
+	for (let attempt = 1; meta.failed && attempt <= METADATA_RETRIES; attempt++) {
+		await new Promise((resolve) => setTimeout(resolve, METADATA_RETRY_DELAY_MS * attempt));
+		meta = await queryReleaseCaptureMetadata(entry, lon, lat, zoom, safeFetchOptions);
+	}
+	return meta;
 }
 
 // Descobre apenas as safras históricas que contêm atualizações locais reais no tile da AOI
@@ -398,31 +423,43 @@ export async function discoverLocalWaybackVintages(params: {
 	}
 
 	const metaList = await runWithConcurrency(discovered, 6, (entry) =>
-		queryReleaseCaptureMetadata(entry, lon, lat, bestZoom, safeFetchOptions),
+		queryCaptureMetadataWithRetries(entry, lon, lat, bestZoom, safeFetchOptions),
 	);
 
-	const vintages: WaybackVintageItem[] = discovered.map((entry, i) => {
+	// Só entra a safra com a data da FOTO confirmada. A data de publicação nunca vira data da imagem: ela pode ser
+	// de anos depois da foto, e a carta rotularia a imagem com a data errada.
+	const vintages: WaybackVintageItem[] = [];
+	discovered.forEach((entry, i) => {
 		const meta = metaList[i]!;
-		return {
+		if (meta.captureDate === null) {
+			return;
+		}
+		vintages.push({
 			releaseNum: entry.releaseNum,
 			itemId: entry.itemId,
 			itemTitle: entry.itemTitle,
 			releaseDate: entry.releaseDate,
 			captureDate: meta.captureDate,
-			effectiveDate: meta.captureDate ?? entry.releaseDate,
+			effectiveDate: meta.captureDate,
 			resolutionM: meta.resolutionM,
 			providerLabel: meta.providerLabel,
 			maxZoom: bestZoom,
 			tileUrlTemplate: entry.tileUrlTemplate,
-		};
+		});
 	});
+	const withoutDate = discovered.length - vintages.length;
+	const lookupFailed = metaList.some((meta) => meta.failed);
+	if (withoutDate > 0) {
+		logger.warn({ withoutDate, lookupFailed }, 'Safras do Wayback sem data de captura confirmada foram descartadas.');
+	}
 
 	const result: LocalWaybackDiscoveryResult = {
 		maxZoom: bestZoom,
 		vintages,
 	};
 
-	if (useCache && vintages.length > 0) {
+	// Resultado incompleto por falha de rede não fica guardado: a próxima consulta tenta de novo
+	if (useCache && vintages.length > 0 && !lookupFailed) {
 		localVintageCache.set(cacheKey, {
 			expiresAt: Date.now() + LOCAL_VINTAGE_CACHE_TTL_MS,
 			result,

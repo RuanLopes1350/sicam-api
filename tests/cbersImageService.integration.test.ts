@@ -3,7 +3,8 @@ import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeS3, ensurePrivateBucket } from '../src/config/s3Config.js';
 import { buildCbersFrameRequest, CbersImageService } from '../src/service/cbersImageService.js';
-import { buildHighResImages, type HighResDependencies, type HighResInput } from '../src/service/seriesHighResImages.js';
+import { WAYBACK_SOURCE_LABEL } from '../src/service/seriesPackage/sharpImages.js';
+import { buildHighResImages, type HighResDependencies, type HighResInput, prefetchCbersImages } from '../src/service/seriesHighResImages.js';
 import { buildFakeGeoTiff, FAKE_TCI_HREF, fakeCbersFetch } from './helpers/fakeCbers.js';
 
 // Cena fictícia de 400 m x 400 m, toda verde
@@ -192,6 +193,38 @@ describe('imagens avulsas de alta resolução', () => {
 		expect(result.items[0]).toMatchObject({ source: 'Esri Wayback (World Imagery)', tileZoom: 17 });
 	});
 
+	it('a imagem do Wayback alimenta o quadro e as pranchas como a do CBERS: moldura baixada, data da foto e aviso do que foi usado', async () => {
+		const wider: [number, number, number, number] = [insideScene[0] - 200, insideScene[1] - 200, insideScene[2] + 200, insideScene[3] + 200];
+		const requested: Array<[number, number, number, number]> = [];
+
+		const result = await buildHighResImages({ ...input, fetchBboxUtm: wider }, waybackDeps({
+			composeWayback: async (params) => {
+				requested.push(params.mapBboxUtm);
+				return { buffer: await png(params.targetWidthPx, params.targetHeightPx), zoom: 17 };
+			},
+		}));
+
+		expect(requested).toEqual([wider]);
+		// Sem data de captura nem efetiva válida, vale a de lançamento da safra
+		expect(result.images.get(2024)).toMatchObject({ sensor: WAYBACK_SOURCE_LABEL, acquiredAt: '2024-06-01', bboxUtm: wider, sceneId: 'wayback-1' });
+		expect(result.notes).toEqual([expect.stringContaining('2024: sem imagem CBERS de 2 m limpa sobre o lote')]);
+		expect(result.notes[0]).toContain('usada a imagem do Esri Wayback (Teste, fonte de 0.5 m, foto de 2024-06-01)');
+		// Os arquivos avulsos cobrem só a moldura das imagens avulsas
+		expect(result.items[0]).toMatchObject({ widthPx: expect.any(Number), tileZoom: 17 });
+	});
+
+	it('a data da foto do Wayback é a de captura quando existe, senão a efetiva', async () => {
+		const withCapture = await buildHighResImages(input, waybackDeps({
+			discoverWayback: async () => ({ maxZoom: 18, vintages: [{ ...vintage, captureDate: '2024-06-20T00:00:00Z' }] }),
+		}));
+		const withEffective = await buildHighResImages(input, waybackDeps({
+			discoverWayback: async () => ({ maxZoom: 18, vintages: [{ ...vintage, effectiveDate: '2024-07-02' }] }),
+		}));
+
+		expect(withCapture.images.get(2024)?.acquiredAt).toBe('2024-06-20');
+		expect(withEffective.images.get(2024)?.acquiredAt).toBe('2024-07-02');
+	});
+
 	it('usa a data efetiva da imagem quando ela é válida', async () => {
 		const result = await buildHighResImages(input, waybackDeps({
 			discoverWayback: async () => ({ maxZoom: 18, vintages: [{ ...vintage, effectiveDate: '2024-07-02' }] }),
@@ -216,9 +249,10 @@ describe('imagens avulsas de alta resolução', () => {
 				throw new Error('fora do ar');
 			},
 		}));
+		// O catálogo fora do ar não impede a busca do CBERS nos anos seguintes; cada ano sem imagem tem o seu aviso
 		expect(noCatalog.notes).toEqual([
-			expect.stringContaining('2023: sem imagem CBERS de 2 m limpa'),
-			'Imagens de alta resolução indisponíveis (catálogo Wayback fora do ar).',
+			expect.stringContaining('2023: sem imagem CBERS de 2 m limpa sobre o lote e o catálogo Wayback está fora do ar'),
+			expect.stringContaining('2024: sem imagem CBERS de 2 m limpa sobre o lote e o Wayback está fora do ar'),
 		]);
 	});
 
@@ -229,5 +263,57 @@ describe('imagens avulsas de alta resolução', () => {
 		expect(result.items).toEqual([]);
 		expect(result.images.size).toBe(0);
 		expect(result.notes).toEqual([expect.stringContaining('2024: sem imagem CBERS de 2 m limpa sobre o lote')]);
+	});
+});
+
+describe('aquecimento e leituras simultâneas do mesmo recorte', () => {
+	const tifReads = (fetch: { requests: string[] }) => fetch.requests.filter((url) => url.endsWith('.tif')).length;
+
+	it('dois pedidos do mesmo recorte ao mesmo tempo baixam uma vez só', async () => {
+		// Duas molduras novas (ainda sem cache): uma lida por um pedido, outra por dois pedidos simultâneos
+		const single = fakeCbersFetch({ features, image });
+		await service(single).findImage({ choice: 'auto', request: buildCbersFrameRequest(utmSrid, [812_010, 8_593_610, 812_190, 8_593_790]), targetDate: '2024-07-01' });
+
+		const shared = fakeCbersFetch({ features, image });
+		const cbers = service(shared);
+		const request = buildCbersFrameRequest(utmSrid, [812_020, 8_593_620, 812_200, 8_593_800]);
+		const [a, b] = await Promise.all([
+			cbers.findImage({ choice: 'auto', request, targetDate: '2024-07-01' }),
+			cbers.findImage({ choice: 'auto', request, targetDate: '2024-07-01' }),
+		]);
+
+		expect(a!.png.equals(b!.png)).toBe(true);
+		expect(tifReads(shared)).toBe(tifReads(single));
+	});
+
+	it('o aquecimento guarda o recorte de cada ano: o pacote depois não baixa nada', async () => {
+		const fetch = fakeCbersFetch({ features, image });
+		const cbers = service(fetch);
+		const fetchBboxUtm: [number, number, number, number] = [812_030, 8_593_630, 812_210, 8_593_810];
+
+		const found = await prefetchCbersImages({ years: [2024, 2023], dateOfYear: (year) => `${year}-07-01`, utmSrid, fetchBboxUtm }, { cbers });
+		const reads = tifReads(fetch);
+		const request = buildCbersFrameRequest(utmSrid, fetchBboxUtm);
+		const later = await cbers.findImage({ choice: 'auto', request, targetDate: '2024-07-01' });
+
+		expect(found).toBe(2);
+		expect(later).not.toBeNull();
+		expect(tifReads(fetch)).toBe(reads);
+	});
+
+	it('ano sem imagem ou com falha de rede não derruba o aquecimento: o total conta só os que tinham', async () => {
+		const offline = new CbersImageService();
+		const found = await prefetchCbersImages(
+			{ years: [2024], dateOfYear: () => '2024-07-01', utmSrid, fetchBboxUtm: insideScene },
+			{ cbers: offline },
+		);
+		expect(found).toBe(0);
+
+		const fails = service(fakeCbersFetch({ searchStatus: 400 }));
+		const failed = await prefetchCbersImages(
+			{ years: [2024, 2023], dateOfYear: (year) => `${year}-07-01`, utmSrid, fetchBboxUtm: [812_040, 8_593_640, 812_220, 8_593_820] },
+			{ cbers: fails },
+		);
+		expect(failed).toBe(0);
 	});
 });

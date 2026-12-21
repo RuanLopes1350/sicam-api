@@ -168,8 +168,9 @@ describe('planejamento: casos de saída antecipada', () => {
 		expect(mocks.series.markFailed).toHaveBeenCalledWith(SERIES_ID, 'ERR_X', 'falhou');
 
 		mocks.series.findSeriesIdByRunId.mockResolvedValueOnce(SERIES_ID).mockResolvedValueOnce(null);
-		await service.refreshStatusForRun('r1');
-		await service.refreshStatusForRun('r2');
+		mocks.series.refreshStatus.mockResolvedValueOnce('ready_for_review');
+		expect(await service.refreshStatusForRun('r1')).toEqual({ seriesId: SERIES_ID, status: 'ready_for_review' });
+		expect(await service.refreshStatusForRun('r2')).toBeNull();
 		expect(mocks.series.refreshStatus).toHaveBeenCalledTimes(1);
 	});
 });

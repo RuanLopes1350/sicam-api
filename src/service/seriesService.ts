@@ -39,7 +39,9 @@ import sceneService from './sceneService.js';
 type SeriesRow = NonNullable<Awaited<ReturnType<typeof seriesRepository.findSeriesForPlanning>>>;
 type CaseEnvelope = NonNullable<Awaited<ReturnType<typeof caseRepository.findSpatialEnvelopeById>>>;
 
-const EPOCH_SELECTION_CONCURRENCY = 2;
+// Anos com a cena sendo escolhida ao mesmo tempo: é só espera de rede (catálogo e leitura da nuvem), então paralelizar
+// encurta o planejamento sem custar CPU. Configurável (SERIES_EPOCH_CONCURRENCY) para servidor pequeno.
+const EPOCH_SELECTION_CONCURRENCY = env.SERIES_EPOCH_CONCURRENCY;
 // Anos avaliados em paralelo na busca adaptativa (custo extra: no máx. N-1 anos medidos além do necessário)
 const ANOMALY_MAX_ALTERNATIVES = 2;
 const FOREST_WALK_BATCH = 3;
@@ -791,11 +793,13 @@ export class SeriesService {
 		await seriesRepository.markFailed(seriesId, errorCode, message);
 	}
 
-	async refreshStatusForRun(runId: string): Promise<void> {
+	// Devolve a série e o estado dela depois do cálculo (null quando a execução não pertence a uma série)
+	async refreshStatusForRun(runId: string): Promise<{ seriesId: string; status: string | null } | null> {
 		const seriesId = await seriesRepository.findSeriesIdByRunId(runId);
-		if (seriesId) {
-			await seriesRepository.refreshStatus(seriesId);
+		if (!seriesId) {
+			return null;
 		}
+		return { seriesId, status: await seriesRepository.refreshStatus(seriesId) };
 	}
 
 	private buildProgress(runs: Array<{ status: string }>) {

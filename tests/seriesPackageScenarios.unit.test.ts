@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSeriesPackage } from '../src/service/seriesPackageBuilder.js';
+import { WAYBACK_SOURCE_LABEL } from '../src/service/seriesPackage/sharpImages.js';
 import { projectCoords } from '../src/utils/geo/projRegistry.js';
 
 // Cenários do orquestrador do pacote da série, com banco, armazenamento, Chromium e internet de mentira.
@@ -267,52 +268,71 @@ describe('pacote da série: cenários do orquestrador', () => {
 		mocks.series.findDetailById.mockResolvedValue(detail({ epochs: [epoch(2022, { forestCoverPct: null }), epoch(2023), epoch(2024)] }));
 		mocks.highRes.mockResolvedValue({
 			files: [], items: [], notes: [],
-			images: new Map([[2022, {
+			images: new Map([2022, 2023, 2024].map((year) => [year, {
 				png, bboxUtm: [WEST - 1_000, SOUTH - 1_000, WEST + SIDE_M + 1_000, SOUTH + SIDE_M + 1_000], widthPx: 60, heightPx: 60,
-				sensor: 'CBERS-4A/WPM 2 m (INPE)', acquiredAt: '2022-08-05', sceneId: 'cena', cloudPct: 0,
-			}]]),
+				sensor: 'CBERS-4A/WPM 2 m (INPE)', acquiredAt: `${year}-08-05`, sceneId: 'cena', cloudPct: 0,
+			}])),
 		});
 
 		await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
 
 		const html = mocks.pdf.mock.calls[0]![0] as string;
-		expect(html).toContain('CBERS-4A/WPM 2 m INPE (2022); Sentinel-2 L2A (2022-2024, cálculo)');
+		expect(html).toContain('CBERS-4A/WPM 2 m INPE (2022-2024); Sentinel-2 L2A (2022-2024, cálculo)');
 		expect(html).not.toContain('fusão pelo SICAM em');
 	});
 
-	describe('só imagem de 2 m é mostrada (nada de Sentinel-2 ampliada e borrada)', () => {
-		const NOTE_2023 = '2023: sem imagem CBERS de 2 m limpa sobre o lote; o ano não aparece no quadro nem nas pranchas (a Sentinel-2 de 10 m só entra no cálculo da mata).';
+	describe('todo ano tem imagem nítida (nada de Sentinel-2 ampliada e borrada, nenhum ano de fora)', () => {
+		const NOTE_2023 = '2023: sem imagem CBERS de 2 m limpa sobre o lote; usada a imagem do Esri Wayback (Maxar, fonte de 0.5 m, foto de 2023-07-10).';
 
-		it('ano sem imagem de 2 m fica fora das pranchas e das comparações, e o aviso vai para o resumo', async () => {
-			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [NOTE_2023], images: sharpMap([2022, 2024]) });
+		it('ano sem CBERS mas com Wayback entra nas pranchas e nas comparações, e a fonte aparece no rodapé e no resumo', async () => {
+			const images = sharpMap([2022, 2023, 2024]);
+			images.set(2023, { ...images.get(2023)!, sensor: WAYBACK_SOURCE_LABEL });
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [NOTE_2023], images });
 
 			await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
 
 			const html = mocks.pdf.mock.calls[0]![0] as string;
 			expect(html).toContain('Cena de 2022 ·');
+			expect(html).toContain('Cena de 2023 ·');
 			expect(html).toContain('Cena de 2024 ·');
-			expect(html).not.toContain('Cena de 2023 ·');
-			// As duas comparações terminam em 2023 ou dependem dele: 2022 → 2023 some; 2023 → 2024 usa a imagem de 2024
-			expect(html).not.toContain('Comparação 2022 → 2023');
+			expect(html).toContain('Comparação 2022 → 2023');
 			expect(html).toContain('Comparação 2023 → 2024');
+			expect(html).toContain('Esri Wayback World Imagery (2023)');
+			expect(html).toContain('Wayback · 10/07/2023');
 			expect(html).toContain('<h4>Imagens de 2 m</h4>');
-			expect(html).toContain('2023: sem imagem CBERS de 2 m limpa sobre o lote');
+			expect(html).toContain('usada a imagem do Esri Wayback');
 		});
 
-		it('sem imagem de 2 m no ano de referência, o mapa principal usa a mais recente da série, com a data dela', async () => {
-			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images: sharpMap([2022]) });
-			mocks.cbers.findImage.mockResolvedValue(null);
+		it('quando todos os anos vêm do Wayback, o rodapé cita só o Wayback', async () => {
+			const images = sharpMap([2022, 2023, 2024]);
+			for (const [year, image] of images) images.set(year, { ...image, sensor: WAYBACK_SOURCE_LABEL });
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images });
 
 			await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
 
 			const html = mocks.pdf.mock.calls[0]![0] as string;
-			expect(html).toContain('Imagem do mapa: CBERS-4A/WPM 2 m (INPE), 10/07/2022.');
+			expect(html).toContain('Esri Wayback World Imagery (2022, 2023, 2024); Sentinel-2 L2A (2022-2024, cálculo)');
+			expect(html).not.toContain('CBERS-4A/WPM 2 m INPE (');
 		});
 
-		it('nenhum ano com imagem de 2 m: a carta não é emitida, com a explicação', async () => {
-			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [NOTE_2023], images: new Map() });
+		it('sem imagem no ano de referência e com cena escolhida sem resultado, o mapa principal usa a mais recente da série, com a data dela', async () => {
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images: sharpMap([2022, 2023, 2024]) });
+			mocks.cbers.findImage.mockResolvedValue(null);
 
-			await expect(buildSeriesPackage('s1', { ...OPTIONS, highRes: true })).rejects.toMatchObject({ errorCode: 'ERR_EMISSION_BLOCKED' });
+			await buildSeriesPackage('s1', { ...OPTIONS, highRes: true, mainImage: 'CBERS4A_WPM_PCA_RGB321_20260101_000_000' });
+
+			const html = mocks.pdf.mock.calls[0]![0] as string;
+			expect(html).toContain('Imagem do mapa: CBERS-4A/WPM 2 m (INPE), 10/07/2024.');
+		});
+
+		it('ano sem imagem nítida em nenhuma fonte: a carta não é emitida e a mensagem diz quais anos faltam e por quê', async () => {
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: ['2023: sem imagem CBERS de 2 m limpa sobre o lote e o Wayback está desligado.'], images: sharpMap([2022, 2024]) });
+
+			const attempt = buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
+
+			await expect(attempt).rejects.toMatchObject({ errorCode: 'ERR_EMISSION_BLOCKED' });
+			await expect(attempt).rejects.toThrow(/ano\(s\) 2023\./);
+			await expect(attempt).rejects.toThrow(/Wayback está desligado/);
 		});
 
 		it('o fundo "sentinel" não é oferecido quando a imagem de 2 m é exigida: vale a escolha automática', async () => {

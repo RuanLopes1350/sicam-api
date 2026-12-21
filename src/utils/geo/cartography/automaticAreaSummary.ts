@@ -78,21 +78,25 @@ export function summarizeAutomaticAreas(input: {
 	const temporal = plan?.temporal;
 	const percent = plan?.clearedAreaPct;
 	const anchor = plan?.anchor;
+	// As áreas vêm de contagem de pixels (10 m ou 30 m), que nas bordas passa um pouco da área do polígono do lote.
+	// Nenhuma área de um recorte do lote pode ser maior que o próprio lote.
+	const capAtLot = (areaHa: number) => Math.min(areaHa, lotAreaHa);
+	const suppression = temporal ? firstSuppression(plan!, dateOfYear) : pickSuppression(plan, comparisons);
 
 	return {
 		referenceDate,
 		unreviewedCount,
 		clearedNow: percent == null ? null : { areaHa: (percent / 100) * lotAreaHa, percentOfLot: percent },
-		suppression: temporal ? firstSuppression(plan!, dateOfYear) : pickSuppression(plan, comparisons),
+		suppression: suppression ? { ...suppression, areaHa: capAtLot(suppression.areaHa) } : null,
 		history: temporal
-			? { sinceYear: temporal.startYear, suppressedHa: temporal.suppressedHa, regrowthHa: temporal.regrowthHa }
+			? { sinceYear: temporal.startYear, suppressedHa: capAtLot(temporal.suppressedHa), regrowthHa: capAtLot(temporal.regrowthHa) }
 			: null,
 		anchor: anchor
 			? {
 					year: anchor.year,
 					imageDate: toBrazilianDate(anchor.acquiredAt),
-					consolidatedHa: anchor.consolidatedHa,
-					afterCutoffHa: anchor.afterCutoffHa,
+					consolidatedHa: capAtLot(anchor.consolidatedHa),
+					afterCutoffHa: capAtLot(anchor.afterCutoffHa),
 				}
 			: null,
 	};

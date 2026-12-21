@@ -111,10 +111,12 @@ export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOp
 		const images = await timed(steps, 'imagensAvulsasMs', () => renderSceneImages(data, { upscale, focus }, files));
 		await progress(40, 'Baixando imagens de alta resolução ano a ano');
 		const highRes = await timed(steps, 'altaResolucaoMs', () => addHighResolutionImages(data, images, files, useHighRes, lockedFrame.mapBboxUtm));
-		if (images.requireSharp && images.sharpByYear.size === 0) {
+		// Nenhum ano pode ficar de fora da carta, e nenhum pode sair borrado: sem imagem nítida em algum ano, não emite
+		const yearsWithoutImage = images.requireSharp ? data.years.filter((year) => !images.sharpByYear.has(year)) : [];
+		if (yearsWithoutImage.length > 0) {
 			throw new DomainError(
 				'ERR_EMISSION_BLOCKED',
-				'Nenhum ano da série tem imagem de 2 m limpa sobre o lote (nuvem ou cena que não cobre a área). A carta não é emitida com imagem borrada.',
+				`Sem imagem nítida (CBERS de 2 m ou Wayback) para o(s) ano(s) ${yearsWithoutImage.join(', ')}. A carta não é emitida com ano faltando nem com imagem borrada. ${highRes.notes.join(' ')}`.trim(),
 			);
 		}
 		await timed(steps, 'marcacoesMs', () => addComparisonMarkings(data, images, files));

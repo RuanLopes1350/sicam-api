@@ -37,7 +37,7 @@ function route(handlers: { catalog?: unknown; tilemap?: (release: number, z: num
 			if (answer instanceof Error) throw answer;
 			return answer === null ? json({}, false, 500) : json(answer);
 		}
-		const answer = handlers.metadata ? handlers.metadata(url) : { features: [] };
+		const answer = handlers.metadata ? handlers.metadata(url) : { features: [{ attributes: { SRC_DATE2: Date.UTC(2020, 5, 1) } }] };
 		if (answer instanceof Error) throw answer;
 		return answer === null ? json({}, false, 500) : json(answer);
 	});
@@ -202,11 +202,23 @@ describe('descoberta das safras locais', () => {
 
 		expect(vintages[0]).toMatchObject({ captureDate: '2019-03-15', resolutionM: 0.3, providerLabel: 'Só nome' });
 		expect(vintages[1]).toMatchObject({ captureDate: '2018-01-02', resolutionM: null, providerLabel: 'Só descrição' });
-		expect(vintages[2]).toMatchObject({ captureDate: null, resolutionM: null, providerLabel: null });
-		expect(vintages[3]).toMatchObject({ captureDate: null });
+		// As duas últimas não têm data de captura válida: ficam de fora em vez de ganhar a data de publicação
+		expect(vintages).toHaveLength(2);
 	});
 
-	it('metadado indisponível, sem endereço ou com erro não impede a safra', async () => {
+	// A espera entre as tentativas é de mentira, para o teste não demorar
+	async function discoverAdvancingTime(params: Parameters<Client['discoverLocalWaybackVintages']>[0]) {
+		vi.useFakeTimers({ toFake: ['setTimeout'] });
+		try {
+			const pending = client.discoverLocalWaybackVintages(params);
+			await vi.runAllTimersAsync();
+			return await pending;
+		} finally {
+			vi.useRealTimers();
+		}
+	}
+
+	it('sem data de captura confirmada a safra é descartada: a data de publicação nunca vira data da foto', async () => {
 		route({
 			catalog: catalogBody({ '5': { itemTitle: 'World Imagery (Wayback 2019-01-01)' } }),
 			tilemap: () => ({ data: [1] }),
@@ -216,10 +228,60 @@ describe('descoberta das safras locais', () => {
 			})(),
 		});
 
+		const { vintages } = await discoverAdvancingTime({ lon: -63, lat: -9, safeFetchOptions: options });
+
+		expect(vintages).toEqual([]);
+	});
+
+	it('camada de metadados sem registro no ponto: a safra não tem data de foto e é descartada', async () => {
+		route({ tilemap: () => ({ data: [1] }), metadata: () => ({ features: [] }) });
+
 		const { vintages } = await client.discoverLocalWaybackVintages({ lon: -63, lat: -9, safeFetchOptions: options });
 
-		expect(vintages).toHaveLength(4);
-		expect(vintages.every((vintage) => vintage.captureDate === null)).toBe(true);
+		expect(vintages).toEqual([]);
+	});
+
+	it('repete a consulta da data quando a rede falha e mantém a safra com a data certa', async () => {
+		const attempts = new Map<string, number>();
+		route({
+			tilemap: () => ({ data: [1] }),
+			metadata: (url) => {
+				const count = (attempts.get(url) ?? 0) + 1;
+				attempts.set(url, count);
+				// Só a terceira tentativa responde
+				return count < 3 ? null : { features: [{ attributes: { SRC_DATE2: Date.UTC(2019, 8, 24), SRC_RES: 0.5 } }] };
+			},
+		});
+
+		const { vintages } = await discoverAdvancingTime({ lon: -63, lat: -9, safeFetchOptions: options });
+
+		expect(vintages.map((vintage) => vintage.captureDate)).toEqual(['2019-09-24', '2019-09-24', '2019-09-24']);
+		expect(vintages.every((vintage) => vintage.effectiveDate === vintage.captureDate)).toBe(true);
+	});
+
+	it('na busca padrão, resultado que perdeu safra por falha de rede não fica guardado', async () => {
+		const FAILING = `${META_URL}30`;
+		let failingCalls = 0;
+		route({
+			catalog: catalogBody({ '30': { itemTitle: 'World Imagery (Wayback 2022-01-01)', metadataLayerUrl: FAILING } }),
+			tilemap: () => ({ data: [1] }),
+			metadata: (url) => {
+				if (url.startsWith(FAILING)) {
+					failingCalls += 1;
+					return null;
+				}
+				return { features: [{ attributes: { SRC_DATE2: Date.UTC(2020, 5, 1) } }] };
+			},
+		});
+
+		const first = await discoverAdvancingTime({ lon: -63, lat: -9 });
+		const callsAfterFirst = failingCalls;
+		const second = await discoverAdvancingTime({ lon: -63, lat: -9 });
+
+		// A safra sem data saiu, as outras ficaram, e a segunda busca foi à rede de novo em vez de usar o cache
+		expect(first.vintages.map((vintage) => vintage.releaseNum)).toEqual([20, 10]);
+		expect(second).not.toBe(first);
+		expect(failingCalls).toBeGreaterThan(callsAfterFirst);
 	});
 
 	it('na busca padrão reaproveita o resultado da mesma região durante um tempo', async () => {

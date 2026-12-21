@@ -154,10 +154,24 @@ export class CbersImageService {
 			: readCbersFrame(scene, request, this.testFetchOptions);
 	}
 
-	private async readWithCache(scene: CbersScene, request: CbersFrameRequest): Promise<CbersImage> {
+	// Recortes em leitura agora, por chave do cache. Se a geração do pacote pede um recorte que o download em segundo plano
+	// (aquecimento) ainda está baixando, os dois esperam o mesmo download em vez de gastarem as conexões do INPE duas vezes.
+	private readonly inFlight = new Map<string, Promise<CbersImage>>();
+
+	private readWithCache(scene: CbersScene, request: CbersFrameRequest): Promise<CbersImage> {
 		const bbox = request.bboxUtm.map((value) => Math.round(value)).join('_');
 		const sceneKey = scene.l4Bands ? `${FUSION_CACHE_VERSION}_${scene.id}` : scene.id;
 		const key = `cbers-cache/${sceneKey}_${request.utmSrid}_${bbox}_${request.widthPx}x${request.heightPx}.json`;
+		const running = this.inFlight.get(key);
+		if (running) {
+			return running;
+		}
+		const started = this.loadFrameCached(scene, request, key).finally(() => this.inFlight.delete(key));
+		this.inFlight.set(key, started);
+		return started;
+	}
+
+	private async loadFrameCached(scene: CbersScene, request: CbersFrameRequest, key: string): Promise<CbersImage> {
 		const common = {
 			sceneId: scene.id,
 			acquiredAt: scene.acquiredAt,

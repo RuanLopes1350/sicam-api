@@ -1,7 +1,10 @@
-// Imagem nítida de um ano (CBERS-4A de 2 m, pronta ou fundida pelo SICAM) usada no quadro temporal e nas pranchas.
+// Imagem nítida de um ano (CBERS-4A de 2 m, pronta ou fundida pelo SICAM, ou Esri Wayback quando não há CBERS) usada no quadro temporal e nas pranchas.
 // A imagem é baixada uma vez numa moldura que cobre o quadro temporal e a prancha; cada uso recorta a sua parte.
 import { composePrintFramePngDataUri } from '../../utils/geo/cartography/rasterFrameComposer.js';
 import type { Bbox } from './packageTypes.js';
+
+// Rótulo de fonte das imagens do Esri Wayback (a primeira palavra vai para a legenda dos quadros)
+export const WAYBACK_SOURCE_LABEL = 'Wayback (Esri World Imagery)';
 
 export interface SharpYearImage {
 	png: Buffer;

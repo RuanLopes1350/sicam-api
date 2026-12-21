@@ -1,26 +1,30 @@
-# SICAM em servidor compartilhado (VPS com outros projetos).
+# SICAM em servidor compartilhado (VPS com outros projetos), no padrão da VPS Oracle (Traefik v3, ARM64).
 #
 # Cuidados para não atrapalhar quem já está no servidor:
 #   - Nenhuma porta do SICAM é aberta no servidor. A API e a tela entram na rede do Traefik que já existe
-#     (rede_proxy) e ele encaminha o tráfego, com o certificado HTTPS. Banco, Redis e arquivos ficam numa rede interna.
+#     (rede_proxy) e ele encaminha o tráfego, com o certificado HTTPS.
+#   - Banco, Redis e arquivos ficam em redes internas (internal: true), sem acesso à internet.
 #   - Cada serviço tem teto de memória e de CPU e peso baixo de CPU: se o servidor estiver ocupado, os outros
 #     projetos passam na frente. Se um serviço passar do teto de memória, só o container dele é reiniciado.
 #   - O worker (o que mais gasta) fica com prioridade menor para o Linux sacrificar primeiro, se faltar memória.
 #   - Rede, volumes e nomes de container têm o prefixo sicam-prod, para não colidir com os outros projetos.
 #   - Os registros (logs) giram: no máximo 30 MB por serviço.
+#   - Os containers aparecem no Uptime Kuma sozinhos, pelas etiquetas kuma.* (AutoKuma).
 #
-# Uso (dentro da pasta deploy, com ../sicam-front ao lado desta pasta do sicam-api):
-#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+# As imagens são construídas fora da VPS (deploy/construir-arm64.sh) e enviadas já prontas. Na VPS:
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --no-build
 #
-# Requisito: a rede externa rede_proxy (a do Traefik) já existir. Funciona em amd64 e em arm64.
+# Requisito: a rede externa rede_proxy (a do Traefik) já existir.
 name: sicam-prod
 
 x-comum: &comum
   init: true
+  restart: unless-stopped
   # Peso baixo (o padrão é 1024): só importa quando a máquina está ocupada, e aí os outros projetos têm preferência
   cpu_shares: 256
-  restart: unless-stopped
   security_opt: ["no-new-privileges:true"]
+  # As imagens do SICAM vêm prontas (construídas fora da VPS): nunca tenta baixá-las de um registro
+  pull_policy: never
   logging:
     driver: json-file
     options: { max-size: "10m", max-file: "3" }
@@ -40,11 +44,6 @@ x-banco: &banco
   NODE_ENV: production
   LOG_LEVEL: ${LOG_LEVEL:-info}
 
-# Etiquetas do Traefik: o domínio vem do .env.prod. O resolvedor de certificado e a entrada seguem o Traefik do servidor.
-x-traefik: &traefik
-  traefik.enable: "true"
-  traefik.docker.network: rede_proxy
-
 x-limites-da-analise: &limites
   MIN_AOI_AREA_HA: ${MIN_AOI_AREA_HA:-0.5}
   MAX_AOI_AREA_HA: ${MAX_AOI_AREA_HA:-5000}
@@ -53,11 +52,16 @@ x-limites-da-analise: &limites
   GEO_MAX_PIXELS_GUARD: ${GEO_MAX_PIXELS_GUARD:-8000000}
   ENFORCE_IMPORTED_UF_COVERAGE: "true"
 
+# Etiquetas do Traefik: o domínio vem do .env.prod. O resolvedor de certificado e a entrada seguem o Traefik do servidor.
+x-traefik: &traefik
+  traefik.enable: "true"
+  traefik.docker.network: rede_proxy
+
 services:
   postgres:
     <<: *comum
     build: { context: ./postgres }
-    image: sicam-prod-postgres:local
+    image: sicam-prod-postgres:${IMAGE_TAG:-arm64}
     container_name: sicam-prod-postgres
     environment:
       POSTGRES_USER: postgres
@@ -70,6 +74,13 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./postgres/init-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
+    networks: [rede_banco]
+    labels:
+      kuma.sicam_postgres.docker.name: SICAM - Banco PostgreSQL
+      kuma.sicam_postgres.docker.docker_container: sicam-prod-postgres
+      kuma.sicam_postgres.docker.docker_host: "1"
+      kuma.sicam_postgres.docker.interval: "60"
+      kuma.sicam_postgres.docker.max_retries: "3"
     mem_limit: ${POSTGRES_MEM_LIMIT:-1g}
     cpus: ${POSTGRES_CPUS:-0.75}
     healthcheck:
@@ -81,6 +92,8 @@ services:
   redis:
     <<: *comum
     image: redis:7-alpine
+    # Esta imagem vem do Docker Hub, ao contrário das do SICAM
+    pull_policy: missing
     container_name: sicam-prod-redis
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?defina no .env.prod}
@@ -89,6 +102,13 @@ services:
     command: ["sh", "-c", "exec redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy noeviction --requirepass \"$$REDIS_PASSWORD\""]
     volumes:
       - redis_data:/data
+    networks: [rede_redis]
+    labels:
+      kuma.sicam_redis.docker.name: SICAM - Redis
+      kuma.sicam_redis.docker.docker_container: sicam-prod-redis
+      kuma.sicam_redis.docker.docker_host: "1"
+      kuma.sicam_redis.docker.interval: "60"
+      kuma.sicam_redis.docker.max_retries: "3"
     # O script de entrada precisa acertar o dono da pasta de dados e trocar de usuário; o resto é retirado
     cap_drop: ["ALL"]
     cap_add: ["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE"]
@@ -104,11 +124,19 @@ services:
   s3:
     <<: *comum
     image: chrislusf/seaweedfs:4.58
+    pull_policy: missing
     container_name: sicam-prod-s3
     command: ["server", "-dir=/data", "-s3", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json"]
     volumes:
       - s3_data:/data
       - ./secrets/s3.json:/etc/seaweedfs/s3.json:ro
+    networks: [rede_arquivos]
+    labels:
+      kuma.sicam_s3.docker.name: SICAM - Arquivos (S3)
+      kuma.sicam_s3.docker.docker_container: sicam-prod-s3
+      kuma.sicam_s3.docker.docker_host: "1"
+      kuma.sicam_s3.docker.interval: "60"
+      kuma.sicam_s3.docker.max_retries: "3"
     mem_limit: ${S3_MEM_LIMIT:-768m}
     cpus: 0.5
     healthcheck:
@@ -122,11 +150,12 @@ services:
     <<: *comum
     restart: "no"
     build: { context: .., dockerfile: Dockerfile, target: api }
-    image: sicam-prod-api:local
+    image: sicam-prod-api:${IMAGE_TAG:-arm64}
     container_name: sicam-prod-migrator
     command: ["node", "dist/config/db/migrate.js"]
     environment:
       <<: *banco
+    networks: [rede_banco]
     depends_on:
       postgres: { condition: service_healthy }
     mem_limit: 384m
@@ -137,12 +166,13 @@ services:
     <<: *comum
     restart: "no"
     profiles: ["tarefas"]
-    image: sicam-prod-api:local
+    image: sicam-prod-api:${IMAGE_TAG:-arm64}
     environment:
       <<: *banco
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
       SEED_ADMIN_NAME: ${SEED_ADMIN_NAME:-Administrador}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+    networks: [rede_banco, rede_redis, rede_arquivos, rede_saida]
     mem_limit: 768m
     cpus: 1
     depends_on:
@@ -150,7 +180,7 @@ services:
 
   api:
     <<: *comum
-    image: sicam-prod-api:local
+    image: sicam-prod-api:${IMAGE_TAG:-arm64}
     container_name: sicam-prod-api
     environment:
       <<: [*banco, *limites]
@@ -159,7 +189,8 @@ services:
       FRONTEND_ORIGIN: ${SICAM_PUBLIC_URL:?defina no .env.prod}
       API_PROBLEM_BASE_URI: ${SICAM_PUBLIC_URL}/problems
       NODE_OPTIONS: --max-old-space-size=512
-    networks: [default, rede_proxy]
+    # A API consulta catálogos de imagens na internet, então também fica na rede com saída
+    networks: [rede_proxy, rede_banco, rede_redis, rede_arquivos, rede_saida]
     labels:
       <<: *traefik
       traefik.http.routers.sicam-api.rule: Host(`${SICAM_DOMAIN:?defina no .env.prod}`) && PathPrefix(`/api`)
@@ -169,6 +200,15 @@ services:
       # Mais prioridade que a tela, que responde por todo o resto do domínio
       traefik.http.routers.sicam-api.priority: "100"
       traefik.http.services.sicam-api-svc.loadbalancer.server.port: "3333"
+      kuma.sicam_api.docker.name: SICAM - API (Container)
+      kuma.sicam_api.docker.docker_container: sicam-prod-api
+      kuma.sicam_api.docker.docker_host: "1"
+      kuma.sicam_api.docker.interval: "60"
+      kuma.sicam_api.docker.max_retries: "3"
+      kuma.sicam_api_http.http.name: SICAM - API (saúde)
+      kuma.sicam_api_http.http.url: https://${SICAM_DOMAIN}/api/v1/health/live
+      kuma.sicam_api_http.http.interval: "60"
+      kuma.sicam_api_http.http.max_retries: "3"
     cap_drop: ["ALL"]
     mem_limit: ${API_MEM_LIMIT:-768m}
     cpus: ${API_CPUS:-0.5}
@@ -183,14 +223,24 @@ services:
   worker:
     <<: *comum
     build: { context: .., dockerfile: Dockerfile, target: worker }
-    image: sicam-prod-worker:local
+    image: sicam-prod-worker:${IMAGE_TAG:-arm64}
     container_name: sicam-prod-worker
     shm_size: "512mb"
     environment:
       <<: [*banco, *limites]
-      # Uma análise por vez: em servidor compartilhado, ninguém disputa a memória
-      WORKER_GEO_CONCURRENCY: ${WORKER_GEO_CONCURRENCY:-1}
+      # Análises em paralelo: são quase só espera de rede (o NDVI leva 1 a 3 s), então 3 ao mesmo tempo custam pouca CPU
+      WORKER_GEO_CONCURRENCY: ${WORKER_GEO_CONCURRENCY:-3}
+      # Anos de uma série com a cena sendo escolhida ao mesmo tempo (só espera de rede)
+      SERIES_EPOCH_CONCURRENCY: ${SERIES_EPOCH_CONCURRENCY:-4}
       NODE_OPTIONS: --max-old-space-size=1536
+    # O worker baixa imagens de satélite da internet
+    networks: [rede_banco, rede_redis, rede_arquivos, rede_saida]
+    labels:
+      kuma.sicam_worker.docker.name: SICAM - Worker
+      kuma.sicam_worker.docker.docker_container: sicam-prod-worker
+      kuma.sicam_worker.docker.docker_host: "1"
+      kuma.sicam_worker.docker.interval: "60"
+      kuma.sicam_worker.docker.max_retries: "3"
     mem_limit: ${WORKER_MEM_LIMIT:-3g}
     cpus: ${WORKER_CPUS:-1.5}
     pids_limit: 768
@@ -209,15 +259,15 @@ services:
       context: ../../sicam-front
       dockerfile: Dockerfile
       args:
-        # Vazio: a tela chama /api/... no mesmo endereço em que foi aberta (o proxy encaminha para a API)
+        # Vazio: a tela chama /api/... no mesmo endereço em que foi aberta (o Traefik encaminha para a API)
         NEXT_PUBLIC_API_BASE_URL: ""
-    image: sicam-prod-web:local
+    image: sicam-prod-web:${IMAGE_TAG:-arm64}
     container_name: sicam-prod-web
     environment:
       NODE_ENV: production
       PORT: "5173"
       HOSTNAME: 0.0.0.0
-    networks: [default, rede_proxy]
+    networks: [rede_proxy]
     labels:
       <<: *traefik
       traefik.http.routers.sicam-web.rule: Host(`${SICAM_DOMAIN}`)
@@ -225,6 +275,15 @@ services:
       traefik.http.routers.sicam-web.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-letsencrypt}
       traefik.http.routers.sicam-web.service: sicam-web-svc
       traefik.http.services.sicam-web-svc.loadbalancer.server.port: "5173"
+      kuma.sicam_web.docker.name: SICAM - Tela (Container)
+      kuma.sicam_web.docker.docker_container: sicam-prod-web
+      kuma.sicam_web.docker.docker_host: "1"
+      kuma.sicam_web.docker.interval: "60"
+      kuma.sicam_web.docker.max_retries: "3"
+      kuma.sicam_web_http.http.name: SICAM - Tela (HTTPS)
+      kuma.sicam_web_http.http.url: https://${SICAM_DOMAIN}/login
+      kuma.sicam_web_http.http.interval: "60"
+      kuma.sicam_web_http.http.max_retries: "3"
     cap_drop: ["ALL"]
     mem_limit: ${WEB_MEM_LIMIT:-384m}
     cpus: 0.25
@@ -234,6 +293,15 @@ networks:
   # Rede do Traefik do servidor (já existe, criada por quem subiu o Traefik)
   rede_proxy:
     external: true
+  # Redes com internal: true não têm acesso à internet: banco, Redis e arquivos só conversam com o SICAM
+  rede_banco:
+    internal: true
+  rede_redis:
+    internal: true
+  rede_arquivos:
+    internal: true
+  # Rede com saída para a internet (catálogos de imagens, IBGE), só para API e worker
+  rede_saida:
 
 volumes:
   postgres_data:

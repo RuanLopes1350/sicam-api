@@ -8,7 +8,7 @@ import type { SheetCommon } from '../../utils/geo/cartography/seriesPlates.js';
 import { landsatImageryLabel, listAnchors, sha256 } from '../seriesPackageFormat.js';
 import { CBERS_FUSED_BY_SICAM_LABEL } from '../../utils/geo/cbersClient.js';
 import type { LoadedSeries } from './packageTypes.js';
-import type { SharpYearImage } from './sharpImages.js';
+import { WAYBACK_SOURCE_LABEL, type SharpYearImage } from './sharpImages.js';
 
 // Impressão digital do pacote: série, execuções e rasters usados. Muda se qualquer entrada mudar.
 export function computeFingerprint(data: LoadedSeries): string {
@@ -36,10 +36,14 @@ function buildImageryLine(data: LoadedSeries, anchors: readonly SeriesAnchorSumm
 	if (sharpByYear.size === 0) {
 		return `Sentinel-2 L2A ${range ? `(${range})` : ''}${landsat}`;
 	}
-	const sharpYears = [...sharpByYear.keys()];
-	const fusedYears = [...sharpByYear].filter(([, image]) => image.sensor === CBERS_FUSED_BY_SICAM_LABEL).map(([year]) => year);
+	const yearsWhere = (keep: (image: SharpYearImage) => boolean) => [...sharpByYear].filter(([, image]) => keep(image)).map(([year]) => year);
+	const waybackYears = yearsWhere((image) => image.sensor === WAYBACK_SOURCE_LABEL);
+	const cbersYears = yearsWhere((image) => image.sensor !== WAYBACK_SOURCE_LABEL);
+	const fusedYears = yearsWhere((image) => image.sensor === CBERS_FUSED_BY_SICAM_LABEL);
 	const fusedNote = fusedYears.length ? `, fusão pelo SICAM em ${yearRange(fusedYears)}` : '';
-	return `CBERS-4A/WPM 2 m INPE (${yearRange(sharpYears)}${fusedNote}); Sentinel-2 L2A (${range}, cálculo)${landsat}`;
+	const cbers = cbersYears.length ? `CBERS-4A/WPM 2 m INPE (${yearRange(cbersYears)}${fusedNote}); ` : '';
+	const wayback = waybackYears.length ? `Esri Wayback World Imagery (${waybackYears.join(', ')}); ` : '';
+	return `${cbers}${wayback}Sentinel-2 L2A (${range}, cálculo)${landsat}`;
 }
 
 export interface SheetCommonOptions {

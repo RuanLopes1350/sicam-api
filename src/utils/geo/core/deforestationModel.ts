@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import * as ort from 'onnxruntime-node';
+import type * as OrtTypes from 'onnxruntime-node';
 import { DomainError } from '../../helpers/domainError.js';
 import { classifySclPixel } from '../sclAnalyzer.js';
 import type { CanonicalSceneBands } from './cogBandReader.js';
@@ -9,6 +9,14 @@ import type { CanonicalSceneBands } from './cogBandReader.js';
 // Rede neural que aponta, pixel a pixel, a chance de ter havido desmatamento entre T0 e T1.
 // Treinada em Python (pasta ml do repositório), exportada para ONNX e executada aqui em CPU, sem GPU.
 // A entrada é montada EXATAMENTE como no treino (ml/sicam_ml/tensores.py): se mudar lá, mude aqui.
+
+// O ONNX Runtime só é carregado quando um modelo é de fato usado. Com o modelo desligado (o padrão), a biblioteca
+// nativa nem entra na memória, e o worker sobe mesmo numa máquina onde ela não carregue.
+let onnxRuntime: Promise<typeof OrtTypes> | null = null;
+export function loadOnnxRuntime(): Promise<typeof OrtTypes> {
+	onnxRuntime ??= import('onnxruntime-node');
+	return onnxRuntime;
+}
 
 export const MODEL_FILE_NAME = 'modelo_rede.onnx';
 export const MODEL_META_FILE_NAME = 'modelo_rede_meta.json';
@@ -32,7 +40,7 @@ export interface DeforestationModelMeta {
 }
 
 export interface LoadedDeforestationModel {
-	session: ort.InferenceSession;
+	session: OrtTypes.InferenceSession;
 	meta: DeforestationModelMeta;
 }
 
@@ -82,6 +90,7 @@ export async function loadDeforestationModel(modelDir: string): Promise<LoadedDe
 			'O arquivo do modelo de desmatamento não confere com o SHA-256 registrado (arquivo trocado ou corrompido).',
 		);
 	}
+	const ort = await loadOnnxRuntime();
 	const session = await ort.InferenceSession.create(modelBytes, { executionProviders: ['cpu'] });
 	return { session, meta };
 }
@@ -217,6 +226,7 @@ export async function predictDeforestationProbability(params: {
 	const t0Bands = bandsOf(t0);
 	const t1Bands = bandsOf(t1);
 
+	const ort = await loadOnnxRuntime();
 	for (const tile of listTiles(width, height)) {
 		const { data, paddedHeight, paddedWidth } = buildTileInput(
 			tile.read,

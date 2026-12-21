@@ -14,7 +14,8 @@ import { clearLoadedModelsForTests } from '../src/utils/geo/core/deforestationMo
 import { runGeoCoreAnalysisPipeline } from '../src/utils/geo/core/geoCorePipeline.js';
 import { DomainError } from '../src/utils/helpers/domainError.js';
 import { processCartographyExportJob, startCartographyExportWorker } from '../src/workers/cartographyExportWorker.js';
-import { processGeoAnalysisJob, startGeoAnalysisWorker } from '../src/workers/geoAnalysisWorker.js';
+import { scheduleSeriesPrewarm } from '../src/service/seriesPrewarmService.js';
+import { processGeoAnalysisJob, refreshSeriesAfterRun, startGeoAnalysisWorker } from '../src/workers/geoAnalysisWorker.js';
 
 // Banco, fila, armazenamento e motor geoespacial são de mentira: aqui só se testa a decisão de cada etapa do worker
 vi.mock('bullmq', () => {
@@ -49,6 +50,7 @@ vi.mock('../src/repository/storageRepository.js', () => ({
 	},
 }));
 vi.mock('../src/service/seriesService.js', () => ({ default: { refreshStatusForRun: vi.fn() } }));
+vi.mock('../src/service/seriesPrewarmService.js', () => ({ scheduleSeriesPrewarm: vi.fn(async () => undefined) }));
 vi.mock('../src/utils/geo/cartography/technicalPackagePipeline.js', () => ({ buildRunTechnicalPackage: vi.fn() }));
 vi.mock('../src/utils/geo/core/geoCorePipeline.js', () => ({ runGeoCoreAnalysisPipeline: vi.fn() }));
 
@@ -129,6 +131,27 @@ describe('worker de análise geoespacial', () => {
 
 		expect(runRepository.updateRunProcessingStage).toHaveBeenCalledWith(RUN_ID, 'fetching_bands');
 		expect(runEventsRepository.publishEvent).toHaveBeenCalledWith(RUN_ID, 'progress', expect.objectContaining({ status: 'fetching_bands' }));
+	});
+});
+
+describe('worker de análise geoespacial: série pronta para revisão', () => {
+	it('série pronta: começa a baixar as imagens de 2 m, sem esperar', async () => {
+		vi.mocked(seriesService.refreshStatusForRun).mockResolvedValue({ seriesId: 'serie-1', status: 'ready_for_review' });
+
+		await refreshSeriesAfterRun(RUN_ID);
+
+		expect(scheduleSeriesPrewarm).toHaveBeenCalledWith('serie-1');
+	});
+
+	it('série ainda rodando, execução avulsa ou erro ao atualizar: não baixa nada e não falha', async () => {
+		vi.mocked(seriesService.refreshStatusForRun).mockResolvedValueOnce({ seriesId: 'serie-1', status: 'running' });
+		await refreshSeriesAfterRun(RUN_ID);
+		vi.mocked(seriesService.refreshStatusForRun).mockResolvedValueOnce(null);
+		await refreshSeriesAfterRun(RUN_ID);
+		vi.mocked(seriesService.refreshStatusForRun).mockRejectedValueOnce(new Error('banco fora'));
+		await expect(refreshSeriesAfterRun(RUN_ID)).resolves.toBeUndefined();
+
+		expect(scheduleSeriesPrewarm).not.toHaveBeenCalled();
 	});
 });
 

@@ -14,6 +14,7 @@ import { storageRepository } from '../repository/storageRepository.js';
 import { loadDeforestationModelCached } from '../utils/geo/core/deforestationModel.js';
 import { runGeoCoreAnalysisPipeline } from '../utils/geo/core/geoCorePipeline.js';
 import type { SafeFetchOptions } from '../utils/helpers/antiSsrfHttp.js';
+import { scheduleSeriesPrewarm } from '../service/seriesPrewarmService.js';
 import seriesService from '../service/seriesService.js';
 import { DomainError } from '../utils/helpers/domainError.js';
 
@@ -193,6 +194,18 @@ async function handleJobFailure(job: Job<GeoAnalysisJobPayload>, ctx: WorkerCont
 	return { isDomain4xx, safeMessage };
 }
 
+// Recalcula o estado da série a que a execução pertence. Se a série ficou pronta para revisão, começa a baixar as
+// imagens de 2 m em segundo plano (sem esperar), enquanto a pessoa revisa. Nunca faz a análise falhar.
+export async function refreshSeriesAfterRun(runId: string): Promise<void> {
+	const refreshed = await seriesService.refreshStatusForRun(runId).catch((e) => {
+		logger.warn({ err: e, runId }, 'Falha ao atualizar status da série.');
+		return null;
+	});
+	if (refreshed?.status === 'ready_for_review') {
+		void scheduleSeriesPrewarm(refreshed.seriesId);
+	}
+}
+
 export async function processGeoAnalysisJob(
 	job: Job<GeoAnalysisJobPayload>,
 	opts: { safeFetchOptions?: SafeFetchOptions } = {},
@@ -217,6 +230,10 @@ export async function processGeoAnalysisJob(
 		return;
 	}
 
+	// Tempo de cada etapa da análise (ms desde o início do job), para saber onde o tempo vai
+	const startedAtMs = Date.now();
+	const stageStartedAtMs: Record<string, number> = {};
+
 	try {
 		const t0Items = ctx.t0StacMetadata.items.map((item) => item.raw);
 		const t1Items = ctx.t1StacMetadata.items.map((item) => item.raw);
@@ -239,6 +256,7 @@ export async function processGeoAnalysisJob(
 			deforestationModel,
 			onStage: async (stage, detail) => {
 				const stageMeta = STAGE_PROGRESS_META[stage];
+				stageStartedAtMs[stage] = Date.now() - startedAtMs;
 				await runRepository.updateRunProcessingStage(runId, stage);
 				await runEventsRepository.publishEvent(runId, 'progress', {
 					runId,
@@ -251,11 +269,17 @@ export async function processGeoAnalysisJob(
 			},
 		});
 
+		const pipelineEndedAtMs = Date.now() - startedAtMs;
 		const uploadedRasters = await uploadRasterEvidences(ctx, runId, pipelineResult);
+		const uploadEndedAtMs = Date.now() - startedAtMs;
 
 		const summary = await completeRun(ctx, runId, correlationId, pipelineResult, uploadedRasters);
+		logger.info(
+			{ runId, totalMs: Date.now() - startedAtMs, stageStartedAtMs, pipelineEndedAtMs, uploadEndedAtMs },
+			'Análise concluída (tempos em ms desde o início).',
+		);
 
-		await seriesService.refreshStatusForRun(runId).catch((e) => logger.warn({ err: e, runId }, 'Falha ao atualizar status da série.'));
+		await refreshSeriesAfterRun(runId);
 
 		await runEventsRepository.publishEvent(runId, 'run.ready_for_review', {
 			runId,

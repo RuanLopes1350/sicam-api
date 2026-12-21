@@ -331,9 +331,10 @@ class SeriesRepository {
 	}
 
 	// Recalcula o status agregado da série a partir dos runs filhos (chamado quando um run termina)
-	async refreshStatus(seriesId: string, db: DbExecutor = getDb()): Promise<void> {
+	// Devolve o estado da série depois do cálculo (null se a série não existe)
+	async refreshStatus(seriesId: string, db: DbExecutor = getDb()): Promise<string | null> {
 		try {
-			await db.execute(sql`
+			const result = await db.execute(sql`
         WITH agg AS (
           SELECT
             COUNT(*)::int AS total,
@@ -358,7 +359,9 @@ class SeriesRepository {
           END
         FROM agg
         WHERE s.id = ${seriesId}::uuid
+        RETURNING s.status AS status
       `);
+			return (result.rows[0] as { status: string } | undefined)?.status ?? null;
 		} catch (error) {
 			throw parseDatabaseError(error, 'SeriesRepository.refreshStatus');
 		}

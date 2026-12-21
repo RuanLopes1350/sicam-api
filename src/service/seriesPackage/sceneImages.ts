@@ -42,12 +42,12 @@ export function focusBoundsFor(first: CartographyRunBundle, focus: FocusMode): B
 	return focus === 'aoi' ? first.aoiBoundsUtm : null;
 }
 
-// Moldura comum, cena limpa e máscara da AOI de cada ano
-export async function renderSceneImages(
+// Moldura comum das imagens avulsas. O aquecimento do cache usa esta mesma conta para pedir ao INPE exatamente o recorte
+// que o pacote vai pedir depois.
+export async function computeSceneFrame(
 	data: LoadedSeries,
 	settings: { upscale: number; focus: FocusMode },
-	files: FileCollector,
-): Promise<SceneImageSet> {
+): Promise<{ frame: SceneFrame; gridBbox: Bbox }> {
 	const { first, years, rasterByYear } = data;
 	const grid = createCanonicalGrid(first.aoiGeoJson, first.utmSrid);
 	const gridBbox: Bbox = [grid.e0, grid.n0, grid.e1, grid.n1];
@@ -61,6 +61,17 @@ export async function renderSceneImages(
 		150,
 		settings.upscale > 1 ? EXPORT_MIN_LONG_SIDE_PX : 0,
 	);
+	return { frame, gridBbox };
+}
+
+// Moldura comum, cena limpa e máscara da AOI de cada ano
+export async function renderSceneImages(
+	data: LoadedSeries,
+	settings: { upscale: number; focus: FocusMode },
+	files: FileCollector,
+): Promise<SceneImageSet> {
+	const { first, years, rasterByYear } = data;
+	const { frame, gridBbox } = await computeSceneFrame(data, settings);
 	const aoiRings = first.aoiGeoJson.coordinates as Rings;
 	const damageRings = first.damage?.geoJson.coordinates.flat() as Rings | undefined;
 	const worldFile = buildWorldFile(frame);

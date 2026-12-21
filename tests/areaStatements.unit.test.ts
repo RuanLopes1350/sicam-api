@@ -40,6 +40,26 @@ describe('análise automática da carta', () => {
 		expect(areas.suppression!.areaHa).toBe(5);
 	});
 
+	it('nenhuma área passa da área do lote: a contagem de pixels das bordas é limitada ao tamanho dele', () => {
+		const temporal = {
+			startYear: 2019,
+			intervals: [{ lastForestYear: 2022, firstClearedYear: 2023, areaHa: 1.2 }],
+			suppressedHa: 1.15,
+			regrowthHa: 1.13,
+		};
+		const areas = summarizeAutomaticAreas({
+			plan: { temporal, forestYear: 2022, clearingYear: 2023, clearedAreaPct: 100, anchor: { ...anchor, consolidatedHa: 1.14, afterCutoffHa: 1.3 } },
+			referenceDate: '03/07/2024',
+			lotAreaHa: 1.1,
+			comparisons,
+			dateOfYear: (year) => `01/07/${year}`,
+		});
+
+		expect(areas.anchor).toMatchObject({ consolidatedHa: 1.1, afterCutoffHa: 1.1 });
+		expect(areas.suppression!.areaHa).toBe(1.1);
+		expect(areas.history).toEqual({ sinceYear: 2019, suppressedHa: 1.1, regrowthHa: 1.1 });
+	});
+
 	it('não inventa supressão quando não há comparação ou área calculada', () => {
 		const base = { plan: undefined, referenceDate: '2024', lotAreaHa: 100 };
 		expect(summarizeAutomaticAreas({ ...base, comparisons: [] }).suppression).toBeNull();

@@ -44,6 +44,8 @@ cat > "$HERE/.env.prod" <<ENV
 SICAM_PUBLIC_URL=$PUBLIC_URL
 # Só o domínio, sem https:// (usado nas regras do Traefik)
 SICAM_DOMAIN=${PUBLIC_URL#https://}
+# Versão das imagens do SICAM (construídas por construir-arm64.sh)
+IMAGE_TAG=arm64
 # Entrada e resolvedor de certificado do Traefik do servidor (confira no comando do container do Traefik)
 TRAEFIK_ENTRYPOINT=websecure
 TRAEFIK_CERTRESOLVER=letsencrypt
@@ -65,7 +67,8 @@ SEED_ADMIN_PASSWORD=$ADMIN_PASSWORD
 # Tetos de uso. Servidor de 2 vCPU e 16 GB: o worker usa até 1,5 CPU e 3 GB. Com 4 GB no total: WORKER_MEM_LIMIT=2g.
 WORKER_MEM_LIMIT=3g
 WORKER_CPUS=1.5
-WORKER_GEO_CONCURRENCY=1
+WORKER_GEO_CONCURRENCY=3
+SERIES_EPOCH_CONCURRENCY=4
 MAX_AOI_AREA_HA=5000
 MAX_ACTIVE_RUNS_PER_USER=2
 ENV

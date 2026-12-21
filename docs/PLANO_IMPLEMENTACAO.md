@@ -116,6 +116,8 @@ Tamanho relativo: **P** (pequena), **M** (média), **G** (grande). Cada fase ter
 
 **Pronto quando:** uma série mostra 1998, 2008, anos intermediários e o atual, com data e sensor em cada quadro.
 
+**Regra das imagens da carta (decisão de 20/12/2026):** nenhum ano da série pode ficar de fora, e nenhuma imagem pode ser borrada. Cada ano usa a imagem CBERS-4A de 2 m (2020 em diante). Sem ela (2019 e antes, ou cena com nuvem), usa-se a foto do Esri Wayback da safra mais próxima (a até 150 dias da cena do cálculo), com a fonte e a data da foto escritas no quadro, no rodapé e no resumo. Se um ano não tiver imagem nítida em nenhuma das duas fontes, a carta **não é emitida** (`ERR_EMISSION_BLOCKED`, a mensagem diz os anos e o motivo). A Sentinel-2 de 10 m nunca é mostrada, só entra no cálculo. As áreas calculadas por pixel (âncora de 2008, supressão) nunca passam da área do lote.
+
 ### Fase 3: regra temporal (M)
 
 Não usa aprendizado de máquina.
