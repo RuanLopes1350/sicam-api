@@ -116,7 +116,13 @@ Tamanho relativo: **P** (pequena), **M** (média), **G** (grande). Cada fase ter
 
 **Pronto quando:** uma série mostra 1998, 2008, anos intermediários e o atual, com data e sensor em cada quadro.
 
-**Regra das imagens da carta (decisão de 20/12/2026):** nenhum ano da série pode ficar de fora, e nenhuma imagem pode ser borrada. Cada ano usa a imagem CBERS-4A de 2 m (2020 em diante). Sem ela (2019 e antes, ou cena com nuvem), usa-se a foto do Esri Wayback da safra mais próxima (a até 150 dias da cena do cálculo), com a fonte e a data da foto escritas no quadro, no rodapé e no resumo. Se um ano não tiver imagem nítida em nenhuma das duas fontes, a carta **não é emitida** (`ERR_EMISSION_BLOCKED`, a mensagem diz os anos e o motivo). A Sentinel-2 de 10 m nunca é mostrada, só entra no cálculo. As áreas calculadas por pixel (âncora de 2008, supressão) nunca passam da área do lote.
+**Regra das imagens da carta (decisão de 20/12/2026, ajustada em 21/12):** nenhum ano da série pode ficar de fora, e nenhuma imagem pode ser borrada. Cada ano usa a imagem CBERS-4A de 2 m (2020 em diante). Sem ela (2019 e antes, ou cena com nuvem), usa-se a foto do Esri Wayback da safra mais próxima (a até 150 dias da cena do cálculo), com a fonte e a data da foto escritas no quadro, no rodapé e no resumo.
+- A data da foto do Wayback vem dos metadados da safra, nunca da data de publicação. Safra sem data confirmada não é usada; a consulta tem espera de 30 s, é repetida em caso de falha e a data confirmada fica guardada.
+- O quadro temporal traz todos os anos da série (passando de uma folha, continua na seguinte). O rodapé lista os anos de cada fonte em trechos, sem afirmar fusão onde ela não houve.
+- Se um ano não tiver imagem nítida em nenhuma das duas fontes, a carta **não é emitida** (`ERR_EMISSION_BLOCKED`, a mensagem diz o ano e o motivo) e a busca para nesse ano, sem baixar os demais. Esta regra ainda depende de uma decisão do usuário (ver seção 8).
+- A Sentinel-2 de 10 m nunca é mostrada, só entra no cálculo. As áreas calculadas por pixel (âncora de 2008, supressão) nunca passam da área do lote.
+- O CBERS-4 de 5 m (PAN5M com MUX) foi testado em 21/12 e descartado: fica visivelmente borrado ao lado do 2 m e do Wayback. Não há par da mesma data em todos os anos (no lote de teste, 2016 não tem).
+- Licença do Wayback: o item do ArcGIS diz que a camada não é feita para exportar tiles para uso offline (Esri Master License Agreement). Uso em documento oficial sem autorização confirmada.
 
 ### Fase 3: regra temporal (M)
 
@@ -206,7 +212,7 @@ A fase 7 pode começar em piloto logo após a fase 1, sem esperar o modelo. A pr
 | Vetores de cartas da SEDAM | referência melhor | polígonos desenhados pela equipe |
 | Dados de autuados | preenchimento automático | digitação ou campo em branco |
 | Brasil MAIS (exige adesão formal e contrapartida) | imagens Planet | CBERS e Sentinel-2 |
-| Mosaico SPOT 2008 | referência mais nítida | Landsat |
+| Conjunto SPOT 2008 do Google (Earth Engine, 5 m, feito para o marco de 22/07/2008) | figura nítida da âncora | Landsat e CBERS-2B HRC. O acesso exige um formulário do Google, ainda sem resposta. Alternativa: SPOT World Heritage do CNES |
 
 ## 6. Riscos
 
@@ -223,3 +229,24 @@ A fase 7 pode começar em piloto logo após a fase 1, sem esperar o modelo. A pr
 ## 7. Fora deste plano
 
 Detecção de objetos em drone (tratores, toras, balsas) com YOLO ou similar, aplicativo de celular, alertas automáticos e uso fora de Rondônia.
+
+## 8. Estado em 21/12/2026 e próximos passos
+
+**Enviado ao remoto** (branch `feat/identificacao-responsavel`): API `7fc8c1f`, front `ae5c069`. API com 131 arquivos e 1119 testes, front com 57 arquivos e 702 testes, ambos com 100% de cobertura.
+
+**Medido em 20 e 21/12:**
+- Análise de uma série de 6 anos em área nova: de 77 s para 48 s com mais comparações em paralelo.
+- Pacote com o cache de imagens quente: cerca de 81 s. Com o cache frio, o tempo é do INPE (de 700 a 860 KB/s no total): os anos de 2020 a 2022 levam cerca de 3,5 min cada, porque o arquivo é comprimido em linhas de 57 mil pixels e a linha inteira precisa ser baixada. No lote de teste de 13 ha, de 3 a 11 min.
+- Fontes de imagem levantadas: servem CBERS-4A (2 m, 2020 em diante), CBERS-4 (5 m, 2015 em diante, borrado), CBERS-2B HRC (2,7 m só em cinza, 2007 a 2010), Sentinel-2, Landsat, Sentinel-1 e o Wayback (com a reserva de licença). Descartadas: NICFI/Planet (o programa acabou em janeiro de 2025), Google e Bing pela API (proíbem guardar tiles e traçar a partir deles) e Mapbox (sem uso offline).
+
+**Próximos passos, em ordem:**
+1. Medir a nuvem só dentro do lote e escolher a cena mais limpa. Hoje a estimativa olha a cena inteira, e a imagem de 2022 do "Teste 2 New" saiu com nuvem sobre o lote.
+2. Sessão: fazer o front de desenvolvimento repassar `/api` para a API, para o cookie de renovação funcionar com qualquer endereço. Hoje, acessando por `localhost` com a API em outro IP, o login cai a cada 15 minutos.
+3. Tela do caso: o botão principal deve ser "Nova linha do tempo" (série); a comparação T0 e T1 vira botão discreto.
+4. Mostrar o andamento do pacote por ano e trocar o "ERR_HTTP_500" de falha de conexão por uma mensagem clara.
+5. **Decisão do usuário:** anos sem imagem nítida em nenhuma fonte (2014 a 2017 no lote de teste). Opções: A, começar a linha do tempo no primeiro ano com imagem nítida e deixar os anteriores só nos números (recomendada); B, mostrar a melhor imagem real com aviso na imagem; C, manter o bloqueio.
+6. Figura nítida de 2008: conjunto SPOT do Google (formulário pendente) ou SPOT World Heritage do CNES.
+7. Licença do Wayback para documento oficial.
+8. Conferência do desmate com PRODES, DETER, MapBiomas Alerta e Hansen, sem bloquear a carta (proposta, ainda não decidida).
+9. Deploy na VPS: refazer as imagens ARM64 com este código (`deploy/construir-arm64.sh`, cerca de 30 min sob QEMU), transferir, criar o DNS e subir.
+10. Abertos de antes: matrícula do analista para testadores externos, console de administração e permissões por perfil no front, taxa de uso por usuário em vez de por IP, e dados pessoais em exemplos de PDF do histórico do repositório (sinalizado, não mexido).
