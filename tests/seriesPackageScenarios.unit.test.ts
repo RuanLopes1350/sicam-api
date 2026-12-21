@@ -303,6 +303,38 @@ describe('pacote da série: cenários do orquestrador', () => {
 			expect(html).toContain('usada a imagem do Esri Wayback');
 		});
 
+		it('busca interrompida num ano sem imagem: a mensagem cita só ele, não os que nem foram procurados', async () => {
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images: new Map(), stoppedAtYear: 2022 });
+
+			await expect(buildSeriesPackage('s1', { ...OPTIONS, highRes: true })).rejects.toThrow(/ano\(s\) 2022\./);
+		});
+
+		it('anos com fusão salteados aparecem em trechos, sem afirmar fusão nos anos do meio', async () => {
+			const images = sharpMap([2022, 2023, 2024]);
+			for (const year of [2022, 2024]) images.set(year, { ...images.get(year)!, sensor: 'CBERS-4A/WPM 2 m (INPE), fusão feita pelo SICAM' });
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images });
+
+			await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
+
+			expect(mocks.pdf.mock.calls[0]![0]).toContain('CBERS-4A/WPM 2 m INPE (2022-2024, fusão pelo SICAM em 2022, 2024)');
+		});
+
+		it('o quadro temporal traz todos os anos da série, mesmo passando de seis', async () => {
+			const years = [2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026];
+			// Uma comparação entre cada par de anos seguidos: é delas que vêm as cenas de cada ano
+			mocks.series.findDetailById.mockResolvedValue(detail({
+				epochs: years.map((year) => epoch(year)),
+				runs: years.slice(1).map((year, index) => run(`r${index + 1}`, years[index]!, year)),
+			}));
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images: sharpMap(years) });
+
+			await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
+
+			const html = mocks.pdf.mock.calls[0]![0] as string;
+			// Cada painel do quadro traz o rótulo com a data da imagem daquele ano
+			for (const year of years) expect(html).toContain(`CBERS-4A/WPM · 10/07/${year}`);
+		});
+
 		it('quando todos os anos vêm do Wayback, o rodapé cita só o Wayback', async () => {
 			const images = sharpMap([2022, 2023, 2024]);
 			for (const [year, image] of images) images.set(year, { ...image, sensor: WAYBACK_SOURCE_LABEL });

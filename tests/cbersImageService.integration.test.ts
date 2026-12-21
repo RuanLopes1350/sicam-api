@@ -256,6 +256,30 @@ describe('imagens avulsas de alta resolução', () => {
 		]);
 	});
 
+	it('avisa quando a consulta de datas do Wayback ficou incompleta e o ano não tem imagem', async () => {
+		const result = await buildHighResImages(input, waybackDeps({
+			discoverWayback: async () => ({ maxZoom: 18, vintages: [], incomplete: true }),
+		}));
+
+		expect(result.notes.join(' ')).toContain('2024: a consulta das datas do Wayback falhou');
+	});
+
+	it('quando a falta de um ano impede a carta, para nele e não baixa os anos seguintes', async () => {
+		const searched: number[] = [];
+		const result = await buildHighResImages({ ...input, years: [2019, 2023, 2024], stopOnMissing: true }, waybackDeps({
+			discoverWayback: async () => ({ maxZoom: 18, vintages: [] }),
+			cbers: {
+				findImage: async (params: { targetDate: string }) => {
+					searched.push(Number(params.targetDate.slice(0, 4)));
+					return null;
+				},
+			} as unknown as CbersImageService,
+		}));
+
+		expect(searched).toEqual([2019]);
+		expect(result.stoppedAtYear).toBe(2019);
+	});
+
 	it('com o Wayback desligado não inventa imagem', async () => {
 		const result = await buildHighResImages({ ...input, useWayback: false }, waybackDeps());
 

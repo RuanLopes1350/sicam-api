@@ -106,6 +106,7 @@ export async function addHighResolutionImages(
 		aoiRings: images.aoiRings,
 		aoiCenterLonLat: first.aoiCenterLonLat,
 		useWayback: useHighRes && env.ENABLE_WAYBACK_HIRES,
+		stopOnMissing: useHighRes && env.ENABLE_CBERS_IMAGERY,
 	});
 	for (const file of highRes.files) {
 		files.add(file.path, file.buffer, file.mimeType);

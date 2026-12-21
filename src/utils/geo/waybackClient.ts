@@ -27,6 +27,7 @@ export interface WaybackCatalogEntry {
 export interface LocalWaybackDiscoveryResult {
 	maxZoom: number;
 	vintages: WaybackVintageItem[];
+	incomplete?: boolean;
 }
 
 const WAYBACK_CONFIG_URL =
@@ -41,6 +42,10 @@ const LOCAL_VINTAGE_CACHE_TTL_MS = 30 * 60 * 1000;
 // A consulta da data da foto é repetida quando a rede falha, para a safra não perder a data nem ser descartada à toa
 const METADATA_RETRIES = 2;
 const METADATA_RETRY_DELAY_MS = 400;
+// O servidor de metadados do Wayback é lento: com poucos segundos de espera, a safra certa se perde
+const METADATA_TIMEOUT_MS = 30_000;
+// A data da foto de uma safra num ponto não muda: a que já foi confirmada não é perguntada de novo
+const metadataCache = new Map<string, CaptureMetadata>();
 
 let catalogCache: { expiresAt: number; entries: WaybackCatalogEntry[] } | null = null;
 const localVintageCache = new Map<
@@ -285,7 +290,7 @@ async function queryReleaseCaptureMetadata(
 			url,
 			{ method: 'GET' },
 			{
-				timeoutMs: 4_500,
+				timeoutMs: METADATA_TIMEOUT_MS,
 				maxAttempts: 1,
 				...safeFetchOptions,
 				allowedHosts: WAYBACK_WHITELISTED_HOSTS,
@@ -422,9 +427,18 @@ export async function discoverLocalWaybackVintages(params: {
 		idx = Math.max(idx + 1, catalog.indexOf(resolved) + 1);
 	}
 
-	const metaList = await runWithConcurrency(discovered, 6, (entry) =>
-		queryCaptureMetadataWithRetries(entry, lon, lat, bestZoom, safeFetchOptions),
-	);
+	const metaList = await runWithConcurrency(discovered, 6, async (entry) => {
+		const pointKey = `${entry.releaseNum}/${bestZoom}/${lon.toFixed(4)},${lat.toFixed(4)}`;
+		const known = useCache ? metadataCache.get(pointKey) : undefined;
+		if (known) {
+			return known;
+		}
+		const meta = await queryCaptureMetadataWithRetries(entry, lon, lat, bestZoom, safeFetchOptions);
+		if (useCache && !meta.failed) {
+			metadataCache.set(pointKey, meta);
+		}
+		return meta;
+	});
 
 	// Só entra a safra com a data da FOTO confirmada. A data de publicação nunca vira data da imagem: ela pode ser
 	// de anos depois da foto, e a carta rotularia a imagem com a data errada.
@@ -456,6 +470,8 @@ export async function discoverLocalWaybackVintages(params: {
 	const result: LocalWaybackDiscoveryResult = {
 		maxZoom: bestZoom,
 		vintages,
+		// Avisa quem usa que pode faltar safra por falha de rede (e não porque ela não existe)
+		...(lookupFailed ? { incomplete: true } : {}),
 	};
 
 	// Resultado incompleto por falha de rede não fica guardado: a próxima consulta tenta de novo

@@ -9,7 +9,6 @@ import { renderSheetsToPdfAndPngs } from '../utils/geo/cartography/pdfRenderer.j
 import { buildPlateAnnexPages } from '../utils/geo/cartography/plateAnnex.js';
 import { computeLockedCartographicFrame, MIN_SERIES_SCALE_DENOMINATOR } from '../utils/geo/cartography/scaleAndLayout.js';
 import { buildTemporalSheets, wrapSheetsHtml } from '../utils/geo/cartography/seriesPlates.js';
-import { pickTemporalYears } from '../utils/geo/cartography/temporalDates.js';
 import { loadSeriesData } from './seriesPackage/loadSeriesData.js';
 import { buildMainSheetEntry } from './seriesPackage/mainSheet.js';
 import { createFileCollector } from './seriesPackage/packageFiles.js';
@@ -112,7 +111,9 @@ export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOp
 		await progress(40, 'Baixando imagens de alta resolução ano a ano');
 		const highRes = await timed(steps, 'altaResolucaoMs', () => addHighResolutionImages(data, images, files, useHighRes, lockedFrame.mapBboxUtm));
 		// Nenhum ano pode ficar de fora da carta, e nenhum pode sair borrado: sem imagem nítida em algum ano, não emite
-		const yearsWithoutImage = images.requireSharp ? data.years.filter((year) => !images.sharpByYear.has(year)) : [];
+		// Se a busca parou num ano sem imagem, os seguintes nem foram procurados: só aquele é citado
+		const missing = highRes.stoppedAtYear === undefined ? data.years.filter((year) => !images.sharpByYear.has(year)) : [highRes.stoppedAtYear];
+		const yearsWithoutImage = images.requireSharp ? missing : [];
 		if (yearsWithoutImage.length > 0) {
 			throw new DomainError(
 				'ERR_EMISSION_BLOCKED',
@@ -133,16 +134,8 @@ export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOp
 		const automaticAreas = buildAutomaticAreas(data);
 
 		const panels = await timed(steps, 'paineisTemporaisMs', () => buildTemporalPanels(data, images, anchors, focus, files));
-		// A segunda página da carta traz o quadro com 6 datas; os demais anos ficam nas folhas individuais
-		const frameYears = pickTemporalYears(
-			panels.items.map((item) => item.year),
-			[data.years[data.years.length - 1], ...anchors.map((anchor) => anchor.year), series.planSummary?.clearingYear, series.planSummary?.forestYear],
-		);
-		const temporalHtml = buildTemporalSheets(
-			commonWithInset(128, 50),
-			panels.items.filter((item) => frameYears.includes(item.year)),
-			panels.panelFrame.widthPx / panels.panelFrame.heightPx,
-		);
+		// O quadro traz TODOS os anos da série (nenhum pode ficar de fora); passando de uma folha, ele continua na seguinte
+		const temporalHtml = buildTemporalSheets(commonWithInset(128, 50), panels.items, panels.panelFrame.widthPx / panels.panelFrame.heightPx);
 
 		const sheets: Sheet[] = [];
 		sheets.push(

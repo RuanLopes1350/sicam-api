@@ -28,6 +28,22 @@ function yearRange(years: readonly number[]): string {
 	return first === last ? String(first) : `${first}-${last}`;
 }
 
+// Anos em trechos seguidos: [2020, 2021, 2022, 2025] vira "2020-2022, 2025". Um intervalo único do primeiro ao último
+// afirmaria, na carta, que os anos do meio também têm aquela fonte.
+function yearRuns(years: readonly number[]): string {
+	const sorted = [...years].sort((a, b) => a - b);
+	const runs: number[][] = [];
+	for (const year of sorted) {
+		const current = runs[runs.length - 1];
+		if (current && year - current[current.length - 1]! <= 1) {
+			current.push(year);
+		} else {
+			runs.push([year]);
+		}
+	}
+	return runs.map(yearRange).join(', ');
+}
+
 // Ex.: "CBERS-4A/WPM 2 m INPE (2021-2026, fusão pelo SICAM em 2021-2022); Sentinel-2 L2A (2021-2026, cálculo); Landsat (2008)"
 function buildImageryLine(data: LoadedSeries, anchors: readonly SeriesAnchorSummary[], sharpByYear: ReadonlyMap<number, SharpYearImage>): string {
 	const sensorYears = data.epochs.filter((epoch) => epoch.status === 'selected' && epoch.acquiredAt).map((epoch) => epoch.year);
@@ -40,8 +56,8 @@ function buildImageryLine(data: LoadedSeries, anchors: readonly SeriesAnchorSumm
 	const waybackYears = yearsWhere((image) => image.sensor === WAYBACK_SOURCE_LABEL);
 	const cbersYears = yearsWhere((image) => image.sensor !== WAYBACK_SOURCE_LABEL);
 	const fusedYears = yearsWhere((image) => image.sensor === CBERS_FUSED_BY_SICAM_LABEL);
-	const fusedNote = fusedYears.length ? `, fusão pelo SICAM em ${yearRange(fusedYears)}` : '';
-	const cbers = cbersYears.length ? `CBERS-4A/WPM 2 m INPE (${yearRange(cbersYears)}${fusedNote}); ` : '';
+	const fusedNote = fusedYears.length ? `, fusão pelo SICAM em ${yearRuns(fusedYears)}` : '';
+	const cbers = cbersYears.length ? `CBERS-4A/WPM 2 m INPE (${yearRuns(cbersYears)}${fusedNote}); ` : '';
 	const wayback = waybackYears.length ? `Esri Wayback World Imagery (${waybackYears.join(', ')}); ` : '';
 	return `${cbers}${wayback}Sentinel-2 L2A (${range}, cálculo)${landsat}`;
 }

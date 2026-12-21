@@ -284,6 +284,31 @@ describe('descoberta das safras locais', () => {
 		expect(failingCalls).toBeGreaterThan(callsAfterFirst);
 	});
 
+	it('data já confirmada não é perguntada de novo; só a que falhou, e o resultado avisa que está incompleto', async () => {
+		const FAILING = `${META_URL}30`;
+		let failing = true;
+		const calls = { ok: 0, failing: 0 };
+		route({
+			catalog: catalogBody({ '30': { itemTitle: 'World Imagery (Wayback 2022-01-01)', metadataLayerUrl: FAILING } }),
+			tilemap: () => ({ data: [1] }),
+			metadata: (url) => {
+				const isFailing = url.startsWith(FAILING);
+				calls[isFailing ? 'failing' : 'ok'] += 1;
+				return isFailing && failing ? null : { features: [{ attributes: { SRC_DATE2: Date.UTC(2020, 5, 1) } }] };
+			},
+		});
+
+		const first = await discoverAdvancingTime({ lon: -63, lat: -9 });
+		const okAfterFirst = calls.ok;
+		failing = false;
+		const second = await discoverAdvancingTime({ lon: -63, lat: -9 });
+
+		expect(first.incomplete).toBe(true);
+		expect(second.incomplete).toBeUndefined();
+		expect(second.vintages.map((vintage) => vintage.releaseNum)).toEqual([30, 20, 10]);
+		expect(calls.ok).toBe(okAfterFirst);
+	});
+
 	it('na busca padrão reaproveita o resultado da mesma região durante um tempo', async () => {
 		route({ tilemap: () => ({ data: [1] }) });
 

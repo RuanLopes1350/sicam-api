@@ -28,6 +28,8 @@ export interface HighResResult {
 	notes: string[];
 	// Imagem nítida de cada ano (CBERS de 2 m ou, na falta, Wayback), usada no quadro temporal e nas pranchas
 	images: Map<number, SharpYearImage>;
+	// Ano em que a busca parou por não haver imagem (só quando a falta de um ano já impede a carta)
+	stoppedAtYear?: number;
 }
 
 export interface HighResInput {
@@ -41,6 +43,8 @@ export interface HighResInput {
 	aoiRings: ReadonlyArray<ReadonlyArray<[number, number]>>;
 	aoiCenterLonLat: [number, number];
 	useWayback: boolean;
+	// Para no primeiro ano sem imagem, em vez de baixar os outros para só depois recusar a carta
+	stopOnMissing?: boolean;
 }
 
 export interface HighResDependencies {
@@ -251,8 +255,14 @@ export async function buildHighResImages(
 	// O catálogo do Wayback só é consultado se algum ano ficar sem CBERS
 	let vintages: readonly WaybackVintageItem[] | null = null;
 	let waybackDown = false;
+	let waybackIncomplete = false;
 
 	for (const year of input.years) {
+		const previous = input.years[input.years.indexOf(year) - 1];
+		if (input.stopOnMissing && previous !== undefined && !result.images.has(previous)) {
+			result.stoppedAtYear = previous;
+			break;
+		}
 		const started = Date.now();
 		const found = await addFromCbers(year, input, deps, result);
 		logger.info({ year, found, ms: Date.now() - started }, 'Imagem de 2 m do ano buscada.');
@@ -266,9 +276,14 @@ export async function buildHighResImages(
 		try {
 			if (!vintages) {
 				const [lon, lat] = input.aoiCenterLonLat;
-				vintages = (await deps.discoverWayback({ lon, lat })).vintages;
+				const discovery = await deps.discoverWayback({ lon, lat });
+				vintages = discovery.vintages;
+				waybackIncomplete = discovery.incomplete === true;
 			}
 			await addFromWayback(year, vintages, input, deps, result);
+			if (waybackIncomplete && !result.images.has(year)) {
+				result.notes.push(`${year}: a consulta das datas do Wayback falhou para algumas fotos; gere o pacote de novo.`);
+			}
 		} catch (error) {
 			result.notes.push(`${year}: sem imagem CBERS de 2 m limpa sobre o lote e o catálogo Wayback está fora do ar.`);
 			logger.warn({ err: error }, 'Alta resolução Wayback indisponível na exportação da série.');
