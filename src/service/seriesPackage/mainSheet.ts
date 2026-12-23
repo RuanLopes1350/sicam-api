@@ -64,6 +64,7 @@ async function findMainImage(
 		choice,
 		request: buildCbersFrameRequest(frame.utmSrid, frame.bboxUtm),
 		targetDate: frame.targetDate,
+		lotRings: images.aoiRings,
 	});
 	if (!found) {
 		return choice === 'sentinel' ? null : latestSharpImage(images, frame.bboxUtm);

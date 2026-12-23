@@ -34,6 +34,7 @@ export async function prewarmSeriesHighResolution(
 		years,
 		dateOfYear: (year) => sceneDateOfYear(epochs, year),
 		utmSrid: first.utmSrid,
+		aoiRings: first.aoiGeoJson.coordinates as Array<Array<[number, number]>>,
 		fetchBboxUtm: unionBbox(frame.bboxUtm, locked.mapBboxUtm),
 	});
 }

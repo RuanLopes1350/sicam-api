@@ -39,6 +39,8 @@ describe('aquecimento do cache das imagens de 2 m', () => {
 		const call = prefetch.mock.calls[0]![0];
 		expect(call.years).toEqual([2021, 2022]);
 		expect(call.utmSrid).toBe(31980);
+		// O lote vai junto, para o aquecimento baixar as mesmas cenas que o pacote vai escolher
+		expect(call.aoiRings).toEqual(AOI.coordinates);
 		// Ano com data de cena usa essa data; ano sem data cai no meio da estação seca
 		expect(call.dateOfYear(2021)).toBe('2021-08-29');
 		expect(call.dateOfYear(2022)).toBe('2022-07-15');

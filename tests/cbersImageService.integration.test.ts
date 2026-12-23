@@ -5,6 +5,7 @@ import { closeS3, ensurePrivateBucket } from '../src/config/s3Config.js';
 import { buildCbersFrameRequest, CbersImageService } from '../src/service/cbersImageService.js';
 import { WAYBACK_SOURCE_LABEL } from '../src/service/seriesPackage/sharpImages.js';
 import { buildHighResImages, type HighResDependencies, type HighResInput, prefetchCbersImages } from '../src/service/seriesHighResImages.js';
+import { projectCoords } from '../src/utils/geo/projRegistry.js';
 import { buildFakeGeoTiff, FAKE_TCI_HREF, fakeCbersFetch } from './helpers/fakeCbers.js';
 
 // Cena fictícia de 400 m x 400 m, toda verde
@@ -100,6 +101,65 @@ describe('escolha da imagem CBERS', () => {
 		await expect(service(broken).findImage({ choice: 'auto', request, targetDate: '2024-07-01' })).rejects.toMatchObject({
 			errorCode: 'ERR_UPSTREAM_STAC_UNAVAILABLE',
 		});
+	});
+});
+
+describe('nuvem sobre o lote na escolha da cena', () => {
+	const request = buildCbersFrameRequest(utmSrid, insideScene);
+	// Lote de 100 m x 100 m: colunas 50 a 99 e linhas 100 a 149 da cena fictícia
+	const corners: Array<[number, number]> = [
+		[812_100, 8_593_700],
+		[812_200, 8_593_700],
+		[812_200, 8_593_800],
+		[812_100, 8_593_800],
+		[812_100, 8_593_700],
+	];
+	const lotRings = [corners.map(([x, y]) => projectCoords(`EPSG:${utmSrid}`, 'EPSG:4674', x, y))];
+
+	// Cena verde com nuvem nas primeiras colunas do lote (50 colunas cobrem o lote todo)
+	const cloudyScene = (cloudColumns: number) =>
+		buildFakeGeoTiff({
+			originX: 812_000,
+			originY: 8_594_000,
+			pixelSizeM: 2,
+			width: 200,
+			height: 200,
+			epsg: 32720,
+			color: (column, row) => (column >= 50 && column < 50 + cloudColumns && row >= 100 && row < 150 ? [235, 235, 238] : [10, 200, 10]),
+		});
+
+	// Cada cena tem a sua data e a sua quantidade de nuvem sobre o lote, em colunas
+	function scenes(list: Array<[string, string, number]>) {
+		const imagesByUrl: Record<string, ArrayBuffer> = {};
+		const found = list.map(([name, date, cloudColumns]) => {
+			const href = `https://data.inpe.br/bdc/data/teste/${name}-${cloudColumns}.tif`;
+			imagesByUrl[href] = cloudyScene(cloudColumns);
+			return { ...feature(`${name}${cloudColumns}`, date), assets: { tci: { href } } };
+		});
+		return service(fakeCbersFetch({ features: found, imagesByUrl }));
+	}
+
+	const find = (cbers: CbersImageService) => cbers.findImage({ choice: 'auto', request, targetDate: '2024-07-01', lotRings });
+
+	it('troca a cena mais próxima nublada sobre o lote por uma limpa', async () => {
+		const cbers = scenes([
+			['perto', '2024-07-02', 50],
+			['longe', '2024-08-10', 0],
+		]);
+		expect((await find(cbers))!.sceneId).toBe(`longe0-${run}`);
+		// Sem informar o lote, a escolha continua sendo pela data
+		const byDate = await cbers.findImage({ choice: 'auto', request, targetDate: '2024-07-01' });
+		expect(byDate!.sceneId).toBe(`perto50-${run}`);
+	});
+
+	it('sem nenhuma cena limpa, fica com a de menos nuvem entre as três primeiras aceitáveis', async () => {
+		const cbers = scenes([
+			['a', '2024-07-02', 50],
+			['b', '2024-07-10', 25],
+			['c', '2024-07-20', 40],
+			['d', '2024-08-20', 0],
+		]);
+		expect((await find(cbers))!.sceneId).toBe(`b25-${run}`);
 	});
 });
 

@@ -82,14 +82,14 @@ async function buildYearFiles(year: number, png: Buffer, frame: SceneFrame, aoiR
 // Só baixa (e guarda no cache) a imagem de 2 m de cada ano, sem montar arquivo nenhum. É o aquecimento do cache: quando
 // o pacote for gerado, os recortes já estão guardados. Devolve quantos anos tinham imagem. Falha de um ano não para os outros.
 export async function prefetchCbersImages(
-	input: Pick<HighResInput, 'years' | 'dateOfYear' | 'utmSrid'> & { fetchBboxUtm: Bbox },
+	input: Pick<HighResInput, 'years' | 'dateOfYear' | 'utmSrid'> & Partial<Pick<HighResInput, 'aoiRings'>> & { fetchBboxUtm: Bbox },
 	deps: Pick<HighResDependencies, 'cbers'> = DEFAULT_DEPENDENCIES,
 ): Promise<number> {
 	const request = buildCbersFrameRequest(input.utmSrid, input.fetchBboxUtm);
 	let found = 0;
 	for (const year of input.years) {
 		try {
-			const image = await deps.cbers.findImage({ choice: 'auto', request, targetDate: input.dateOfYear(year) });
+			const image = await deps.cbers.findImage({ choice: 'auto', request, targetDate: input.dateOfYear(year), lotRings: input.aoiRings });
 			if (image) {
 				found++;
 			}
@@ -103,7 +103,7 @@ export async function prefetchCbersImages(
 async function addFromCbers(year: number, input: HighResInput, deps: HighResDependencies, result: HighResResult): Promise<boolean> {
 	const fetchBbox = input.fetchBboxUtm ?? input.frame.bboxUtm;
 	const request = buildCbersFrameRequest(input.utmSrid, fetchBbox);
-	const image = await deps.cbers.findImage({ choice: 'auto', request, targetDate: input.dateOfYear(year) });
+	const image = await deps.cbers.findImage({ choice: 'auto', request, targetDate: input.dateOfYear(year), lotRings: input.aoiRings });
 	if (!image) {
 		return false;
 	}

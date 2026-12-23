@@ -1,6 +1,7 @@
 // Escolhe e baixa a imagem CBERS-4A usada como fundo de mapa. Os recortes ficam guardados no armazenamento
 // privado para não baixar de novo. Falha de rede é tentada de novo e, se persistir, a exportação falha: uma
 // falha passageira nunca pode virar, em silêncio, uma imagem borrada na carta.
+import sharp from 'sharp';
 import { env } from '../config/env.js';
 import { logger } from '../config/loggerConfig.js';
 import { storageRepository } from '../repository/storageRepository.js';
@@ -14,6 +15,7 @@ import {
 	readCbersFrame,
 	searchCbersScenes,
 } from '../utils/geo/cbersClient.js';
+import { estimateLotCloudPct } from '../utils/geo/cbersLotCloud.js';
 import { readCbersL4Frame } from '../utils/geo/cbersL4Client.js';
 import { projectCoords } from '../utils/geo/projRegistry.js';
 import type { SafeFetchOptions } from '../utils/helpers/antiSsrfHttp.js';
@@ -23,6 +25,10 @@ import { DomainError } from '../utils/helpers/domainError.js';
 const MIN_VALID_PCT = 99;
 // Acima disso a cena é descartada por nuvem (estimativa; o analista ainda confere a miniatura)
 const MAX_CLOUD_PCT = 12;
+// Com até este percentual de nuvem sobre o lote, a cena mais próxima da data é aceita sem olhar as outras
+const LOT_CLEAR_PCT = 5;
+// Cenas aceitáveis comparadas quando há nuvem sobre o lote (cada uma é um download demorado)
+const MAX_LOT_CANDIDATES = 3;
 // A coleção fusionada pronta começa em 2023; de 2020 a 2022 só há as bandas separadas, que o SICAM funde
 const FUSED_FIRST_DATE = '2023-01-01';
 const L4_FIRST_DATE = '2020-01-01';
@@ -55,6 +61,16 @@ export interface CbersImage {
 
 // 'auto' escolhe pela data; 'sentinel' não usa CBERS; qualquer outro valor é o identificador de uma cena
 export type MainImageChoice = string;
+
+// Anéis do lote em longitude e latitude (SIRGAS 2000): o primeiro é o contorno e os demais são buracos
+export type LotRings = ReadonlyArray<ReadonlyArray<[number, number]>>;
+
+// Percentual do lote com cara de nuvem na imagem
+async function lotCloudPct(image: CbersImage, utmSrid: number, lotRings: LotRings): Promise<number> {
+	const rgb = await sharp(image.png).removeAlpha().raw().toBuffer();
+	const rings = lotRings.map((ring) => ring.map(([lon, lat]) => projectCoords('EPSG:4674', `EPSG:${utmSrid}`, lon, lat)));
+	return estimateLotCloudPct({ rgb, widthPx: image.widthPx, heightPx: image.heightPx, bboxUtm: image.bboxUtm, rings });
+}
 
 // Tamanho em pixels do recorte: a resolução nativa de 2 m, limitada para não gerar imagens enormes
 export function buildCbersFrameRequest(
@@ -211,6 +227,8 @@ export class CbersImageService {
 		choice: MainImageChoice;
 		request: CbersFrameRequest;
 		targetDate: string;
+		// Com o lote, a escolha automática prefere a cena sem nuvem sobre ele
+		lotRings?: LotRings;
 	}): Promise<CbersImage | null> {
 		if (!this.isEnabled() || params.choice === 'sentinel') {
 			return null;
@@ -223,7 +241,10 @@ export class CbersImageService {
 
 		// Cena que falha na leitura não encerra a busca: passa-se à próxima. Mas se nenhuma imagem limpa foi achada
 		// e alguma leitura falhou, não dá para afirmar que não há imagem: a falha sobe, em vez de virar imagem borrada.
+		// A nuvem sobre o lote só ordena as cenas, nunca descarta: solo recém-desmatado é claro e pode parecer nuvem
 		let failures = 0;
+		let best: { image: CbersImage; lotPct: number } | null = null;
+		let candidates = 0;
 		for (const scene of scenes.slice(0, MAX_ATTEMPTS)) {
 			let image: CbersImage;
 			try {
@@ -233,9 +254,24 @@ export class CbersImageService {
 				logger.warn({ err: error, sceneId: scene.id }, 'Imagem CBERS não pôde ser lida.');
 				continue;
 			}
-			if (image.validPct >= MIN_VALID_PCT && image.cloudPct <= MAX_CLOUD_PCT) {
+			if (image.validPct < MIN_VALID_PCT || image.cloudPct > MAX_CLOUD_PCT) {
+				continue;
+			}
+			const lotPct = params.lotRings ? await lotCloudPct(image, params.request.utmSrid, params.lotRings) : 0;
+			if (lotPct <= LOT_CLEAR_PCT) {
 				return image;
 			}
+			logger.info({ sceneId: image.sceneId, nuvemNoLote: Number(lotPct.toFixed(1)) }, 'Cena CBERS com nuvem sobre o lote; comparando com outra.');
+			if (!best || lotPct < best.lotPct) {
+				best = { image, lotPct };
+			}
+			candidates++;
+			if (candidates >= MAX_LOT_CANDIDATES) {
+				break;
+			}
+		}
+		if (best) {
+			return best.image;
 		}
 		if (failures > 0) {
 			throw new DomainError(
