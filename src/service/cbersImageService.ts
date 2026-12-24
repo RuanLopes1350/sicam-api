@@ -25,10 +25,8 @@ import { DomainError } from '../utils/helpers/domainError.js';
 const MIN_VALID_PCT = 99;
 // Acima disso a cena é descartada por nuvem (estimativa; o analista ainda confere a miniatura)
 const MAX_CLOUD_PCT = 12;
-// Com até este percentual de nuvem sobre o lote, a cena mais próxima da data é aceita sem olhar as outras
-const LOT_CLEAR_PCT = 5;
-// Cenas aceitáveis comparadas quando há nuvem sobre o lote (cada uma é um download demorado)
-const MAX_LOT_CANDIDATES = 3;
+// Com mais que este percentual do lote com cara de nuvem, há dúvida e o analista decide
+const LOT_DOUBT_PCT = 3;
 // A coleção fusionada pronta começa em 2023; de 2020 a 2022 só há as bandas separadas, que o SICAM funde
 const FUSED_FIRST_DATE = '2023-01-01';
 const L4_FIRST_DATE = '2020-01-01';
@@ -57,7 +55,18 @@ export interface CbersImage {
 	widthPx: number;
 	heightPx: number;
 	bboxUtm: [number, number, number, number];
+	// Preenchidos na escolha automática quando há dúvida de nuvem sobre o lote e ninguém decidiu ainda
+	needsReview?: boolean;
+	lotCloudPct?: number;
 }
+
+// O que o analista já respondeu sobre as cenas em dúvida (identificadores das cenas)
+export interface SceneDecisions {
+	approved: ReadonlySet<string>;
+	rejected: ReadonlySet<string>;
+}
+
+export const NO_SCENE_DECISIONS: SceneDecisions = { approved: new Set(), rejected: new Set() };
 
 // 'auto' escolhe pela data; 'sentinel' não usa CBERS; qualquer outro valor é o identificador de uma cena
 export type MainImageChoice = string;
@@ -227,8 +236,9 @@ export class CbersImageService {
 		choice: MainImageChoice;
 		request: CbersFrameRequest;
 		targetDate: string;
-		// Com o lote, a escolha automática prefere a cena sem nuvem sobre ele
+		// Com o lote, a escolha automática mede a nuvem sobre ele e marca a cena em dúvida
 		lotRings?: LotRings;
+		decisions?: SceneDecisions;
 	}): Promise<CbersImage | null> {
 		if (!this.isEnabled() || params.choice === 'sentinel') {
 			return null;
@@ -241,11 +251,13 @@ export class CbersImageService {
 
 		// Cena que falha na leitura não encerra a busca: passa-se à próxima. Mas se nenhuma imagem limpa foi achada
 		// e alguma leitura falhou, não dá para afirmar que não há imagem: a falha sobe, em vez de virar imagem borrada.
-		// A nuvem sobre o lote só ordena as cenas, nunca descarta: solo recém-desmatado é claro e pode parecer nuvem
+		// A nuvem sobre o lote nunca descarta sozinha: a cena em dúvida vai para o analista. Se ele recusou alguma,
+		// procura-se primeiro a próxima sem dúvida; só sem nenhuma é que outra em dúvida é perguntada.
+		const { approved, rejected } = params.decisions ?? NO_SCENE_DECISIONS;
+		const hasRejection = scenes.some((scene) => rejected.has(scene.id));
 		let failures = 0;
-		let best: { image: CbersImage; lotPct: number } | null = null;
-		let candidates = 0;
-		for (const scene of scenes.slice(0, MAX_ATTEMPTS)) {
+		let doubtful: CbersImage | null = null;
+		for (const scene of scenes.filter((item) => !rejected.has(item.id)).slice(0, MAX_ATTEMPTS)) {
 			let image: CbersImage;
 			try {
 				image = await this.withRetries(() => this.readWithCache(scene, params.request));
@@ -257,21 +269,21 @@ export class CbersImageService {
 			if (image.validPct < MIN_VALID_PCT || image.cloudPct > MAX_CLOUD_PCT) {
 				continue;
 			}
-			const lotPct = params.lotRings ? await lotCloudPct(image, params.request.utmSrid, params.lotRings) : 0;
-			if (lotPct <= LOT_CLEAR_PCT) {
+			if (!params.lotRings || approved.has(image.sceneId)) {
 				return image;
 			}
-			logger.info({ sceneId: image.sceneId, nuvemNoLote: Number(lotPct.toFixed(1)) }, 'Cena CBERS com nuvem sobre o lote; comparando com outra.');
-			if (!best || lotPct < best.lotPct) {
-				best = { image, lotPct };
+			const lotPct = await lotCloudPct(image, params.request.utmSrid, params.lotRings);
+			if (lotPct <= LOT_DOUBT_PCT) {
+				return image;
 			}
-			candidates++;
-			if (candidates >= MAX_LOT_CANDIDATES) {
+			logger.info({ sceneId: image.sceneId, nuvemNoLote: Number(lotPct.toFixed(1)) }, 'Cena CBERS em dúvida de nuvem sobre o lote.');
+			doubtful ??= { ...image, needsReview: true, lotCloudPct: lotPct };
+			if (!hasRejection) {
 				break;
 			}
 		}
-		if (best) {
-			return best.image;
+		if (doubtful) {
+			return doubtful;
 		}
 		if (failures > 0) {
 			throw new DomainError(

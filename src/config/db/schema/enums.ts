@@ -61,6 +61,7 @@ export const auditActionEnum = pgEnum('audit_action', [
 	'series_planned',
 	'series_export_generated',
 	'series_export_downloaded',
+	'series_image_reviewed',
 	'branding_updated',
 ]);
 

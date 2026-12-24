@@ -121,7 +121,7 @@ export function fuseDetailInjection(input: FusionInput): FusionResult {
 
 // Percentual de pixels com cara de nuvem entre os que têm dado. É uma estimativa para descartar cenas
 // claramente nubladas; quem decide a imagem final continua sendo o analista, que vê a miniatura.
-export function estimateCloudPct(rgb: Uint8Array | Buffer): number {
+export function estimateCloudPct(rgb: Uint8Array | Buffer, minBrightness: number = CLOUD_MIN_BRIGHTNESS): number {
 	let valid = 0;
 	let cloudy = 0;
 	for (let i = 0; i + 2 < rgb.length; i += 3) {
@@ -134,7 +134,7 @@ export function estimateCloudPct(rgb: Uint8Array | Buffer): number {
 		valid++;
 		const brightness = (r + g + b) / 3;
 		const spread = Math.max(r, g, b) - Math.min(r, g, b);
-		if (brightness >= CLOUD_MIN_BRIGHTNESS && spread <= CLOUD_MAX_SPREAD) {
+		if (brightness >= minBrightness && spread <= CLOUD_MAX_SPREAD) {
 			cloudy++;
 		}
 	}

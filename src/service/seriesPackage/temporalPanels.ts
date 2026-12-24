@@ -59,7 +59,7 @@ async function buildAnchorPanel(
 			utmSrid: first.utmSrid,
 			aoiRings4674: images.aoiRings,
 			damageRings4674: images.damageRings,
-			label: `${anchor.sensor.replace(/^landsat-?/i, 'Landsat ')} · ${toBrazilianDate(anchor.acquiredAt)}`,
+			label: `${anchor.sensor.replace(/^landsat-?/i, 'Landsat ')} 30 m · ${toBrazilianDate(anchor.acquiredAt)}`,
 			subLabel: `${anchorPanelTitle(anchor.year)} · ${formatAreaPtBr(anchor.forestCoverPct, 0)}% mata`,
 			nameForClip: `t${anchor.year}`,
 		}),
@@ -82,9 +82,9 @@ export async function buildTemporalPanels(
 	const items: TemporalPanels['items'] = [];
 	const jpgByYear = new Map<number, Buffer>();
 
-	// Séries antigas não guardaram a miniatura da âncora: seguem sem o painel. A âncora é Landsat (30 m): com imagem
-	// de 2 m exigida ela não é mostrada (sairia em blocos); o resultado dela segue no quadro de áreas.
-	for (const anchor of images.requireSharp ? [] : anchors.filter((item) => item.rgbStorageKey)) {
+	// Séries antigas não guardaram a miniatura da âncora: seguem sem o painel. A âncora é Landsat (30 m), de baixa
+	// resolução, mas é a prova visual de como o lote estava: aparece assim mesmo.
+	for (const anchor of anchors.filter((item) => item.rgbStorageKey)) {
 		try {
 			items.push(await buildAnchorPanel(anchor, data, images, panelFrame, focus, files));
 		} catch (err) {
@@ -110,6 +110,10 @@ export async function buildTemporalPanels(
 			label = `${sharpImage.sensor.split(' ')[0]} · ${toBrazilianDate(sharpImage.acquiredAt)}`;
 			subLabel = forestCoverPct === null ? undefined : `Mata na AOI ${formatAreaPtBr(forestCoverPct, 0)}% (Sentinel-2, ${analysisDate})`;
 		} else {
+			if (images.requireSharp) {
+				label = `${sensorLabel(epoch?.provider ?? null).split(' ')[0]} 10 m · ${analysisDate}`;
+				subLabel = forestCoverPct === null ? 'Baixa resolução' : `Baixa resolução · Mata na AOI ${formatAreaPtBr(forestCoverPct, 0)}%`;
+			}
 			const clean = frame.upscale >= 2 ? cleanByYear.get(year)! : await renderCleanScenePng(rasterByYear.get(year)!, panelFrame);
 			jpg = await toJpegBuffer(clean);
 		}

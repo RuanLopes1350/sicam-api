@@ -114,9 +114,15 @@ function svgWrap(frame: SceneFrame, inner: string): Buffer {
 	);
 }
 
+// A espessura acompanha o tamanho da imagem. Se acompanhasse a ampliação da grade, um lote pequeno (muito ampliado)
+// ficaria coberto pela própria borda.
+function lineWidth(frame: SceneFrame, share: number): string {
+	return Math.max(1.5, Math.max(frame.widthPx, frame.heightPx) * share).toFixed(1);
+}
+
 function aoiMaskSvg(aoiRings4674: ReadonlyArray<ReadonlyArray<[number, number]>>, frame: SceneFrame): Buffer {
 	const path = ringsToPath(aoiRings4674, frame);
-	const stroke = Math.max(2, frame.upscale * 0.8).toFixed(1);
+	const stroke = lineWidth(frame, 0.004);
 	return svgWrap(
 		frame,
 		`<path fill-rule="evenodd" fill="rgba(0,0,0,0.50)" d="M0 0 H${frame.widthPx} V${frame.heightPx} H0 Z ${path}" />` +
@@ -125,7 +131,7 @@ function aoiMaskSvg(aoiRings4674: ReadonlyArray<ReadonlyArray<[number, number]>>
 }
 
 function featuresSvg(features: readonly FeatureForImage[], frame: SceneFrame): Buffer {
-	const stroke = Math.max(1.5, frame.upscale * 0.5).toFixed(1);
+	const stroke = lineWidth(frame, 0.0025);
 	const body = features
 		.map((f) => {
 			const d = ringsToPath(f.geomRings4674, frame);
@@ -158,7 +164,7 @@ export async function renderNdviMarkingsScenePng(
 	frame: SceneFrame,
 ): Promise<Buffer> {
 	const withFeatures = await overlay(cleanPng, featuresSvg(features, frame));
-	const stroke = Math.max(2, frame.upscale * 0.8).toFixed(1);
+	const stroke = lineWidth(frame, 0.004);
 	const aoiOutline = svgWrap(
 		frame,
 		`<path d="${ringsToPath(aoiRings4674, frame)}" fill="none" stroke="#FFD400" stroke-width="${stroke}" stroke-linejoin="round" />`,

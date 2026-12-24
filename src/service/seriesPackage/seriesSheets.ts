@@ -150,11 +150,9 @@ export async function buildVerificationSheets(
 	lockedFrame: LockedCartographicFrame,
 ): Promise<Sheet[]> {
 	const sheets: Sheet[] = [];
-	// Com imagem de 2 m exigida, ano sem ela não tem prancha (a Sentinel-2 ampliada sairia borrada)
-	const hasImage = (year: number) => !images.requireSharp || images.sharpByYear.has(year);
 	// As fotos de todos os anos são preparadas ao mesmo tempo (o sharp usa vários núcleos); as pranchas depois só montam o texto
-	await Promise.all(data.years.filter(hasImage).map((year) => verificationPhotoDataUri(data, images, lockedFrame, year)));
-	for (const year of data.years.filter(hasImage)) {
+	await Promise.all(data.years.map((year) => verificationPhotoDataUri(data, images, lockedFrame, year)));
+	for (const year of data.years) {
 		const epoch = data.epochByYear.get(year);
 		const html = buildYearSheet(
 			common,

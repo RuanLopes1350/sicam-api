@@ -3,6 +3,10 @@
 import { estimateCloudPct } from './cbersFusion.js';
 import { type Pt, pointInRing } from './core/ringGeometry.js';
 
+// Mais sensível que a medida do quadro: pega também nuvem fina. Solo claro pode entrar na conta, e por isso o que passa
+// do limite não é descartado: vai para o analista conferir.
+const LOT_CLOUD_MIN_BRIGHTNESS = 130;
+
 export interface LotCloudInput {
 	// Imagem de 8 bits, três valores (vermelho, verde, azul) por pixel, linha por linha, a partir do norte
 	rgb: Uint8Array;
@@ -41,5 +45,5 @@ export function estimateLotCloudPct(input: LotCloudInput): number {
 			}
 		}
 	}
-	return estimateCloudPct(Uint8Array.from(inside));
+	return estimateCloudPct(Uint8Array.from(inside), LOT_CLOUD_MIN_BRIGHTNESS);
 }

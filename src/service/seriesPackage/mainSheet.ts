@@ -8,7 +8,7 @@ import { renderTemporalPanelSvg } from '../../utils/geo/cartography/seriesTempor
 import { CBERS_FUSED_BY_SICAM_LABEL, CBERS_SOURCE_LABEL } from '../../utils/geo/cbersClient.js';
 import { fetchOsmRoads } from '../../utils/geo/osmRoadsClient.js';
 import { projectCoords } from '../../utils/geo/projRegistry.js';
-import cbersImageService, { buildCbersFrameRequest } from '../cbersImageService.js';
+import cbersImageService, { buildCbersFrameRequest, type SceneDecisions } from '../cbersImageService.js';
 import { epochDateLabel, sceneDateOfYear, sensorLabel, toJpegBuffer } from '../seriesPackageFormat.js';
 import { buildDetectedRings } from './detectedOutline.js';
 import type { FileCollector } from './packageFiles.js';
@@ -53,6 +53,7 @@ async function findMainImage(
 	images: SceneImageSet,
 	referenceYear: number,
 	frame: { utmSrid: number; bboxUtm: Bbox; targetDate: string },
+	decisions?: SceneDecisions,
 ): Promise<MainImage | null> {
 	// Com imagem de 2 m exigida, o fundo "Sentinel-2" (10 m, borrado) não é oferecido: vale a escolha automática
 	const choice = requestedChoice === 'sentinel' && images.requireSharp ? 'auto' : requestedChoice;
@@ -65,6 +66,8 @@ async function findMainImage(
 		request: buildCbersFrameRequest(frame.utmSrid, frame.bboxUtm),
 		targetDate: frame.targetDate,
 		lotRings: images.aoiRings,
+		// Cena recusada pelo analista não volta como fundo do mapa
+		decisions,
 	});
 	if (!found) {
 		return choice === 'sentinel' ? null : latestSharpImage(images, frame.bboxUtm);
@@ -86,6 +89,7 @@ export async function buildMainSheetEntry(params: {
 	automaticAreas: ReturnType<typeof buildAutomaticAreas>;
 	outcomeLabel: string;
 	mainImageChoice: string;
+	imageDecisions?: SceneDecisions;
 	files: FileCollector;
 }): Promise<Sheet> {
 	const { data, images, panels, common, automaticAreas, outcomeLabel, files } = params;
@@ -110,7 +114,7 @@ export async function buildMainSheetEntry(params: {
 		utmSrid: first.utmSrid,
 		bboxUtm: panelFrame.bboxUtm,
 		targetDate: sceneDateOfYear(epochs, referenceYear),
-	});
+	}, params.imageDecisions);
 	const background = cbersImage
 		? {
 				jpeg: await toJpegBuffer(cbersImage.png),

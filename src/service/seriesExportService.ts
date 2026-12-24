@@ -3,14 +3,18 @@ import { logger } from '../config/loggerConfig.js';
 import auditRepository from '../repository/auditRepository.js';
 import caseRepository from '../repository/caseRepository.js';
 import exportRepository from '../repository/exportRepository.js';
-import runEventsRepository from '../repository/runEventsRepository.js';
+import runEventsRepository, { type SeriesExportProgress } from '../repository/runEventsRepository.js';
 import runRepository from '../repository/runRepository.js';
 import seriesExportRepository from '../repository/seriesExportRepository.js';
+import seriesImageReviewRepository from '../repository/seriesImageReviewRepository.js';
 import seriesRepository from '../repository/seriesRepository.js';
 import { storageRepository } from '../repository/storageRepository.js';
 import { DomainError } from '../utils/helpers/domainError.js';
+import { ImageReviewRequiredError } from '../utils/helpers/imageReviewRequired.js';
 import type { AuthenticatedUser, RequestClientContext } from '../utils/helpers/requestGuard.js';
 import {
+	ImageReviewDecisionBodySchema,
+	ImageReviewParamsSchema,
 	RequestSeriesExportBodySchema,
 	SeriesExportDownloadQuerySchema,
 	SeriesExportIdParamsSchema,
@@ -20,6 +24,17 @@ import { SeriesIdParamsSchema } from '../utils/validation/seriesValidation.js';
 import { buildSeriesPackage } from './seriesPackageBuilder.js';
 import { listPerimeterVertices } from '../utils/geo/cartography/plateAnnex.js';
 import cbersImageService, { buildCbersFrameRequest } from './cbersImageService.js';
+
+type ReviewRow = Awaited<ReturnType<typeof seriesImageReviewRepository.listBySeries>>[number];
+
+const toReview = (row: ReviewRow) => ({
+	id: row.id,
+	year: row.year,
+	acquiredAt: row.acquiredAt,
+	cloudPct: Number(row.cloudPct),
+	thumbnailDataUri: `data:image/png;base64,${row.thumbnailPng}`,
+	decision: row.decision,
+});
 
 type ExportRow = NonNullable<Awaited<ReturnType<typeof seriesExportRepository.findById>>>;
 
@@ -35,7 +50,8 @@ function frameAroundAoi(vertices: ReadonlyArray<{ e: number; n: number }>): [num
 	return [west - margin, south - margin, east + margin, north + margin];
 }
 
-const toItem = (r: ExportRow) => ({
+const toItem = (r: ExportRow, progress: SeriesExportProgress | null) => ({
+	progress,
 	id: r.id,
 	seriesId: r.seriesId,
 	status: r.status,
@@ -109,7 +125,38 @@ export class SeriesExportService {
 	async listExports(rawParams: unknown) {
 		const { seriesId } = SeriesIdParamsSchema.parse(rawParams);
 		const rows = await seriesExportRepository.listBySeries(seriesId);
-		return { items: rows.map(toItem) };
+		const items = await Promise.all(
+			rows.map(async (row) => {
+				const active = row.status === 'queued' || row.status === 'processing';
+				return toItem(row, active ? await runEventsRepository.getSeriesExportProgress(row.id) : null);
+			}),
+		);
+		return { items };
+	}
+
+	async listImageReviews(rawParams: unknown) {
+		const { seriesId } = SeriesIdParamsSchema.parse(rawParams);
+		const rows = await seriesImageReviewRepository.listBySeries(seriesId);
+		return { items: rows.map(toReview) };
+	}
+
+	// A resposta vale para os próximos pacotes da série e pode ser trocada
+	async decideImageReview(rawParams: unknown, rawBody: unknown, actor: AuthenticatedUser, ctx: RequestClientContext) {
+		const { seriesId, reviewId } = ImageReviewParamsSchema.parse(rawParams);
+		const { decision } = ImageReviewDecisionBodySchema.parse(rawBody);
+		const row = await seriesImageReviewRepository.decide({ seriesId, reviewId, decision, decidedBy: actor.id });
+		if (!row) throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Imagem em conferência não encontrada.');
+		await auditRepository.insert({
+			actorUserId: actor.id,
+			action: 'series_image_reviewed',
+			entityType: 'analysis_series',
+			entityId: seriesId,
+			ipAddress: ctx.ipAddress,
+			userAgent: ctx.userAgent,
+			correlationId: ctx.correlationId,
+			metadata: { year: row.year, sceneId: row.sceneId, cloudPct: Number(row.cloudPct), decision },
+		});
+		return toReview(row);
 	}
 
 	// Miniaturas CBERS do lote no ano de referência, para o analista escolher o fundo do mapa principal
@@ -140,7 +187,11 @@ export class SeriesExportService {
 	}
 
 	// Executado pelo worker `series-export`
-	async processExportJob(exportId: string, correlationId: string): Promise<void> {
+	async processExportJob(
+		exportId: string,
+		correlationId: string,
+		onProgress?: (progress: SeriesExportProgress) => Promise<void>,
+	): Promise<void> {
 		const exp = await seriesExportRepository.findById(exportId);
 		if (!exp) {
 			logger.warn({ exportId }, 'Job series-export ignorado: exportação inexistente.');
@@ -152,12 +203,36 @@ export class SeriesExportService {
 		const issuer = await exportRepository.findIssuerById(exp.requestedBy);
 		if (!issuer) throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Operador solicitante não encontrado.');
 
-		const pkg = await buildSeriesPackage(exp.seriesId, {
+		const reviews = await seriesImageReviewRepository.listBySeries(exp.seriesId);
+		const scenesDecided = (decision: 'approved' | 'rejected') => new Set(reviews.filter((row) => row.decision === decision).map((row) => row.sceneId));
+		const options = {
 			issuer: { fullName: issuer.fullName, registrationCode: issuer.registrationCode },
 			upscale: exp.upscale,
 			focus: exp.focus,
 			mainImage: exp.mainImage,
-		});
+			imageDecisions: { approved: scenesDecided('approved'), rejected: scenesDecided('rejected') },
+			// Falha ao registrar o andamento não pode perder o pacote
+			onProgress: async (pct: number, step: string) => {
+				await onProgress?.({ pct, step }).catch((err) => logger.warn({ err, exportId }, 'Andamento do pacote não registrado.'));
+			},
+		};
+		let pkg: Awaited<ReturnType<typeof buildSeriesPackage>>;
+		try {
+			pkg = await buildSeriesPackage(exp.seriesId, options);
+		} catch (error) {
+			// Guarda as cenas em dúvida para o analista responder; o erro segue e encerra este pedido
+			if (error instanceof ImageReviewRequiredError) {
+				await seriesImageReviewRepository.addMissing(
+					error.pending.map(({ thumbnailPng, cloudPct, ...review }) => ({
+						...review,
+						seriesId: exp.seriesId,
+						cloudPct: String(cloudPct),
+						thumbnailPng: thumbnailPng.toString('base64'),
+					})),
+				);
+			}
+			throw error;
+		}
 
 		const base = `cases/${pkg.caseId}/series/${exp.seriesId}/exports/${exportId}`;
 		const pdfKey = `${base}/SERIE_${pkg.protocolCode}_s${pkg.seriesNumber}.pdf`;

@@ -1,6 +1,10 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import seriesController from '../controller/seriesController.js';
 import {
+	ImageReviewDecisionBodySchema,
+	ImageReviewItemSchema,
+	ImageReviewListSchema,
+	ImageReviewParamsSchema,
 	MainImageOptionsSchema,
 	RequestSeriesExportBodySchema,
 	SeriesExportAcceptedSchema,
@@ -149,6 +153,43 @@ export const seriesRoutes: FastifyPluginAsyncZod = async (app) => {
 			},
 		},
 		seriesController.listSeriesExports.bind(seriesController),
+	);
+
+	app.get(
+		'/series/:seriesId/image-reviews',
+		{
+			config: { rateLimit: { max: 120, timeWindow: '1 minute' } },
+			preHandler: [requireAuth(['admin', 'analyst', 'auditor'])],
+			schema: {
+				tags: ['Series'],
+				summary: 'Imagens em dúvida de nuvem sobre o lote, com a resposta de cada uma',
+				params: SeriesIdParamsSchema,
+				response: { 200: ImageReviewListSchema, 400: ProblemDetailsSchema, 401: ProblemDetailsSchema },
+			},
+		},
+		seriesController.listImageReviews.bind(seriesController),
+	);
+
+	app.put(
+		'/series/:seriesId/image-reviews/:reviewId',
+		{
+			config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+			preHandler: [requireAuth(['analyst'])],
+			schema: {
+				tags: ['Series'],
+				summary: 'Aprova ou recusa uma imagem em dúvida de nuvem',
+				params: ImageReviewParamsSchema,
+				body: ImageReviewDecisionBodySchema,
+				response: {
+					200: ImageReviewItemSchema,
+					400: ProblemDetailsSchema,
+					401: ProblemDetailsSchema,
+					403: ProblemDetailsSchema,
+					404: ProblemDetailsSchema,
+				},
+			},
+		},
+		seriesController.decideImageReview.bind(seriesController),
 	);
 
 	app.get(

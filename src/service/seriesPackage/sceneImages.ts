@@ -14,6 +14,7 @@ import {
 	type SceneFrame,
 } from '../../utils/geo/cartography/seriesImages.js';
 import type { CartographyRunBundle } from '../../repository/cartographyRepository.js';
+import type { SceneDecisions } from '../cbersImageService.js';
 import { buildHighResImages } from '../seriesHighResImages.js';
 import { sceneDateOfYear } from '../seriesPackageFormat.js';
 import type { FileCollector } from './packageFiles.js';
@@ -32,8 +33,8 @@ export interface SceneImageSet {
 	cleanByYear: Map<number, Buffer>;
 	// Imagem nítida (CBERS de 2 m) de cada ano que a tem; preenchida por addHighResolutionImages
 	sharpByYear: Map<number, SharpYearImage>;
-	// Verdadeiro quando só imagem de 2 m pode ser mostrada: ano sem ela fica fora do quadro e das pranchas, em vez de
-	// aparecer com a Sentinel-2 de 10 m ampliada (borrada). Falso quando a alta resolução foi desligada de propósito.
+	// Verdadeiro quando se espera imagem nítida: ano sem ela aparece com a de 10 m, com aviso de baixa resolução.
+	// Falso quando a alta resolução foi desligada de propósito.
 	requireSharp: boolean;
 }
 
@@ -95,6 +96,8 @@ export async function addHighResolutionImages(
 	useHighRes: boolean,
 	// Moldura das pranchas de verificação: a imagem de 2 m é baixada uma vez cobrindo esta e a das imagens avulsas
 	sheetMapBboxUtm: Bbox,
+	onYear?: (year: number, position: number, total: number) => Promise<void>,
+	decisions?: SceneDecisions,
 ) {
 	const { first, years, epochs } = data;
 	const highRes = await buildHighResImages({
@@ -106,7 +109,8 @@ export async function addHighResolutionImages(
 		aoiRings: images.aoiRings,
 		aoiCenterLonLat: first.aoiCenterLonLat,
 		useWayback: useHighRes && env.ENABLE_WAYBACK_HIRES,
-		stopOnMissing: useHighRes && env.ENABLE_CBERS_IMAGERY,
+		decisions,
+		onYear,
 	});
 	for (const file of highRes.files) {
 		files.add(file.path, file.buffer, file.mimeType);

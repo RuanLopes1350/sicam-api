@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SeriesExportService } from '../src/service/seriesExportService.js';
+import { ImageReviewRequiredError } from '../src/utils/helpers/imageReviewRequired.js';
 
 // Todas as dependências (banco, fila, pacote, armazenamento e imagens CBERS) são de mentira
 const mocks = vi.hoisted(() => ({
@@ -11,10 +12,11 @@ const mocks = vi.hoisted(() => ({
 	runRepo: { countUnreviewedFeatures: vi.fn() },
 	caseRepo: { findEmissionFields: vi.fn(), findSpatialEnvelopeById: vi.fn() },
 	exportRepository: { findIssuerById: vi.fn() },
-	events: { enqueueSeriesExportJob: vi.fn() },
+	events: { enqueueSeriesExportJob: vi.fn(), getSeriesExportProgress: vi.fn() },
 	audit: { insert: vi.fn() },
 	storage: { putPrivateObject: vi.fn(), getPrivateObjectStream: vi.fn() },
 	buildSeriesPackage: vi.fn(),
+	reviews: { listBySeries: vi.fn(), addMissing: vi.fn(), decide: vi.fn() },
 	cbers: { listOptions: vi.fn() },
 	emission: vi.fn(),
 	reviewed: vi.fn(),
@@ -25,6 +27,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../src/config/dbConfig.js', () => ({ withTransaction: mocks.withTransaction }));
 vi.mock('../src/config/loggerConfig.js', () => ({ logger: mocks.logger }));
 vi.mock('../src/repository/seriesExportRepository.js', () => ({ default: mocks.exportRepo }));
+vi.mock('../src/repository/seriesImageReviewRepository.js', () => ({ default: mocks.reviews }));
 vi.mock('../src/repository/seriesRepository.js', () => ({ default: mocks.seriesRepo }));
 vi.mock('../src/repository/runRepository.js', () => ({ default: mocks.runRepo }));
 vi.mock('../src/repository/caseRepository.js', () => ({ default: mocks.caseRepo }));
@@ -61,6 +64,7 @@ describe('serviço de exportação da série', () => {
 		mocks.runRepo.countUnreviewedFeatures.mockResolvedValue(0);
 		mocks.exportRepo.hasActiveForSeries.mockResolvedValue(false);
 		mocks.exportRepo.create.mockResolvedValue({ id: EXPORT_ID, status: 'queued' });
+		mocks.reviews.listBySeries.mockResolvedValue([]);
 	});
 
 	describe('pedido de exportação', () => {
@@ -130,6 +134,46 @@ describe('serviço de exportação da série', () => {
 		expect(items[0]!.queuedAt).toBe('2026-12-17T10:00:00.000Z');
 	});
 
+	it('mostra o andamento só das exportações que ainda estão na fila ou sendo geradas', async () => {
+		const row = (id: string, status: string) => ({ id, status, queuedAt: new Date('2026-12-17T10:00:00Z'), finishedAt: null });
+		mocks.exportRepo.listBySeries.mockResolvedValue([row('fila', 'queued'), row('gerando', 'processing'), row('pronta', 'ready'), row('falha', 'failed')]);
+		mocks.events.getSeriesExportProgress.mockImplementation(async (id: string) => (id === 'gerando' ? { pct: 45, step: 'Baixando a imagem de 2021 (2 de 6)' } : null));
+
+		const { items } = await service.listExports({ seriesId: SERIES_ID });
+
+		expect(items.map((item) => item.progress)).toEqual([null, { pct: 45, step: 'Baixando a imagem de 2021 (2 de 6)' }, null, null]);
+		expect(mocks.events.getSeriesExportProgress.mock.calls.map(([id]) => id)).toEqual(['fila', 'gerando']);
+	});
+
+	describe('conferência de nuvem', () => {
+		const REVIEW_ID = '33333333-3333-4333-8333-333333333333';
+		const row = { id: REVIEW_ID, year: 2022, sceneId: 'cena-a', acquiredAt: '2022-08-05', cloudPct: '12.6', thumbnailPng: 'bWluaQ==', decision: null };
+		const item = { id: REVIEW_ID, year: 2022, acquiredAt: '2022-08-05', cloudPct: 12.6, thumbnailDataUri: 'data:image/png;base64,bWluaQ==', decision: null };
+
+		it('lista as imagens em dúvida', async () => {
+			mocks.reviews.listBySeries.mockResolvedValue([row]);
+
+			expect(await service.listImageReviews({ seriesId: SERIES_ID })).toEqual({ items: [item] });
+		});
+
+		it('registra a resposta com auditoria', async () => {
+			mocks.reviews.decide.mockResolvedValue({ ...row, decision: 'rejected' });
+
+			const result = await service.decideImageReview({ seriesId: SERIES_ID, reviewId: REVIEW_ID }, { decision: 'rejected' }, actor, ctx);
+
+			expect(mocks.reviews.decide).toHaveBeenCalledWith({ seriesId: SERIES_ID, reviewId: REVIEW_ID, decision: 'rejected', decidedBy: 'user-1' });
+			expect(mocks.audit.insert).toHaveBeenCalledWith(expect.objectContaining({ action: 'series_image_reviewed', metadata: { year: 2022, sceneId: 'cena-a', cloudPct: 12.6, decision: 'rejected' } }));
+			expect(result).toEqual({ ...item, decision: 'rejected' });
+		});
+
+		it('imagem inexistente ou de outra série dá não encontrado, sem auditoria', async () => {
+			mocks.reviews.decide.mockResolvedValue(null);
+
+			await expect(service.decideImageReview({ seriesId: SERIES_ID, reviewId: REVIEW_ID }, { decision: 'approved' }, actor, ctx)).rejects.toMatchObject({ errorCode: 'ERR_RESOURCE_NOT_FOUND' });
+			expect(mocks.audit.insert).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('opções de imagem principal', () => {
 		const envelope = { aoiGeoJson: {}, utmSrid: 31980 };
 		const image = { sceneId: 'CBERS_4A_1', acquiredAt: '2024-07-10', validPct: 93.456, png: Buffer.from('png') };
@@ -189,6 +233,57 @@ describe('serviço de exportação da série', () => {
 			]);
 			expect(mocks.exportRepo.markReady).toHaveBeenCalledWith(EXPORT_ID, expect.objectContaining({ storageBucket: 'bucket-1', fileCount: 7, pdfSizeBytes: 3, zipSizeBytes: 6 }), 'tx');
 			expect(mocks.audit.insert).toHaveBeenCalledWith(expect.objectContaining({ action: 'series_export_generated', correlationId: 'corr-9' }), 'tx');
+		});
+
+		it('repassa o andamento do pacote e não perde o pacote se o registro falhar', async () => {
+			const onProgress = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('redis fora'));
+			mocks.buildSeriesPackage.mockImplementationOnce(async (_id: string, options: { onProgress: (pct: number, step: string) => Promise<void> }) => {
+				await options.onProgress(40, 'Baixando');
+				await options.onProgress(55, 'Renderizando');
+				return { caseId: 'case-1', protocolCode: 'CI-2026-000001', seriesNumber: 2, pdfBuffer: Buffer.from('pdf'), zipBuffer: Buffer.from('zip') };
+			});
+
+			await service.processExportJob(EXPORT_ID, 'c', onProgress);
+
+			expect(onProgress).toHaveBeenNthCalledWith(1, { pct: 40, step: 'Baixando' });
+			expect(mocks.logger.warn).toHaveBeenCalled();
+			expect(mocks.exportRepo.markReady).toHaveBeenCalled();
+		});
+
+		it('sem quem registrar o andamento, gera o pacote do mesmo jeito', async () => {
+			mocks.buildSeriesPackage.mockImplementationOnce(async (_id: string, options: { onProgress: (pct: number, step: string) => Promise<void> }) => {
+				await options.onProgress(40, 'Baixando');
+				return { caseId: 'case-1', protocolCode: 'CI-2026-000001', seriesNumber: 2, pdfBuffer: Buffer.from('pdf'), zipBuffer: Buffer.from('zip') };
+			});
+
+			await service.processExportJob(EXPORT_ID, 'c');
+
+			expect(mocks.exportRepo.markReady).toHaveBeenCalled();
+		});
+
+		it('manda ao pacote as respostas do analista e guarda as novas cenas em dúvida', async () => {
+			mocks.reviews.listBySeries.mockResolvedValue([
+				{ sceneId: 'boa', decision: 'approved' },
+				{ sceneId: 'ruim', decision: 'rejected' },
+				{ sceneId: 'aberta', decision: null },
+			]);
+			const pending = [{ year: 2023, sceneId: 'nova', acquiredAt: '2023-08-01', cloudPct: 4.2, thumbnailPng: Buffer.from('mini') }];
+			mocks.buildSeriesPackage.mockRejectedValueOnce(new ImageReviewRequiredError(pending));
+
+			await expect(service.processExportJob(EXPORT_ID, 'c')).rejects.toMatchObject({ errorCode: 'ERR_IMAGE_REVIEW_REQUIRED', statusCode: 409 });
+
+			expect(mocks.buildSeriesPackage.mock.calls[0]![1].imageDecisions).toEqual({ approved: new Set(['boa']), rejected: new Set(['ruim']) });
+			expect(mocks.reviews.addMissing).toHaveBeenCalledWith([
+				{ seriesId: SERIES_ID, year: 2023, sceneId: 'nova', acquiredAt: '2023-08-01', cloudPct: '4.2', thumbnailPng: 'bWluaQ==' },
+			]);
+		});
+
+		it('outra falha do pacote não mexe na lista de conferência', async () => {
+			mocks.buildSeriesPackage.mockRejectedValueOnce(new Error('chromium caiu'));
+
+			await expect(service.processExportJob(EXPORT_ID, 'c')).rejects.toThrow('chromium caiu');
+
+			expect(mocks.reviews.addMissing).not.toHaveBeenCalled();
 		});
 
 		it('ignora pedido inexistente (com aviso) e pedido já pronto', async () => {

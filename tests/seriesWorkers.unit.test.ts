@@ -81,9 +81,13 @@ describe('worker de exportação de séries', () => {
 	const data = { exportId: 'x1', correlationId: 'c1' };
 
 	it('gera o pacote e não faz mais nada quando dá certo', async () => {
-		await processSeriesExportJob(job(data));
+		const updateProgress = vi.fn();
+		await processSeriesExportJob({ ...(job(data) as object), updateProgress } as never);
 
-		expect(seriesExportService.processExportJob).toHaveBeenCalledWith('x1', 'c1');
+		expect(seriesExportService.processExportJob).toHaveBeenCalledWith('x1', 'c1', expect.any(Function));
+		const report = vi.mocked(seriesExportService.processExportJob).mock.calls[0]![2]!;
+		await report({ pct: 10, step: 'Carregando' });
+		expect(updateProgress).toHaveBeenCalledWith({ pct: 10, step: 'Carregando' });
 	});
 
 	it('erro de regra (4xx) é definitivo', async () => {

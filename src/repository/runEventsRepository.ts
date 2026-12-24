@@ -42,6 +42,12 @@ export interface SeriesExportJobPayload {
 	correlationId: string;
 }
 
+// Em que ponto está a geração do pacote da série
+export interface SeriesExportProgress {
+	pct: number;
+	step: string;
+}
+
 export interface CartographyExportJobPayload {
 	runId: string;
 	caseId: string;
@@ -100,6 +106,22 @@ export class RunEventsRepository {
 		const queue = getSeriesExportQueue();
 		const job = await queue.add('build-series-package', jobData, { jobId: `series-export-${jobData.exportId}` });
 		return String(job.id ?? jobData.exportId);
+	}
+
+	// Andamento gravado pelo worker no próprio job da fila. Sem job, sem andamento ou com o Redis fora, devolve null:
+	// o andamento é só informativo e não pode derrubar a listagem das exportações.
+	async getSeriesExportProgress(exportId: string): Promise<SeriesExportProgress | null> {
+		try {
+			const job = await getSeriesExportQueue().getJob(`series-export-${exportId}`);
+			const progress = job?.progress as Partial<SeriesExportProgress> | number | undefined;
+			if (typeof progress !== 'object' || typeof progress.pct !== 'number' || typeof progress.step !== 'string') {
+				return null;
+			}
+			return { pct: progress.pct, step: progress.step };
+		} catch (err) {
+			logger.warn({ err, exportId }, 'Andamento da exportação da série indisponível.');
+			return null;
+		}
 	}
 
 	async enqueueCartographyExportJob(jobData: CartographyExportJobPayload): Promise<string> {

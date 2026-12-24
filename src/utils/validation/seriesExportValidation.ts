@@ -46,6 +46,8 @@ export const SeriesExportItemSchema = z
 		errorDetail: z.string().nullable(),
 		queuedAt: z.string().datetime(),
 		finishedAt: z.string().datetime().nullable(),
+		// Só existe enquanto o pacote está na fila ou sendo gerado
+		progress: z.object({ pct: z.number(), step: z.string() }).strict().nullable(),
 	})
 	.strict();
 
@@ -67,3 +69,20 @@ export const MainImageOptionsSchema = z
 		),
 	})
 	.strict();
+
+export const ImageReviewParamsSchema = z.object({ seriesId: z.string().uuid(), reviewId: z.string().uuid() }).strict();
+
+export const ImageReviewDecisionBodySchema = z.object({ decision: z.enum(['approved', 'rejected']) }).strict();
+
+export const ImageReviewItemSchema = z
+	.object({
+		id: z.string().uuid(),
+		year: z.number().int(),
+		acquiredAt: z.string(),
+		cloudPct: z.number(),
+		thumbnailDataUri: z.string(),
+		decision: z.enum(['approved', 'rejected']).nullable(),
+	})
+	.strict();
+
+export const ImageReviewListSchema = z.object({ items: z.array(ImageReviewItemSchema) }).strict();

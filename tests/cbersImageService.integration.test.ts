@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { closeS3, ensurePrivateBucket } from '../src/config/s3Config.js';
 import { buildCbersFrameRequest, CbersImageService } from '../src/service/cbersImageService.js';
 import { WAYBACK_SOURCE_LABEL } from '../src/service/seriesPackage/sharpImages.js';
@@ -141,25 +141,45 @@ describe('nuvem sobre o lote na escolha da cena', () => {
 
 	const find = (cbers: CbersImageService) => cbers.findImage({ choice: 'auto', request, targetDate: '2024-07-01', lotRings });
 
-	it('troca a cena mais próxima nublada sobre o lote por uma limpa', async () => {
-		const cbers = scenes([
-			['perto', '2024-07-02', 50],
-			['longe', '2024-08-10', 0],
-		]);
-		expect((await find(cbers))!.sceneId).toBe(`longe0-${run}`);
-		// Sem informar o lote, a escolha continua sendo pela data
-		const byDate = await cbers.findImage({ choice: 'auto', request, targetDate: '2024-07-01' });
-		expect(byDate!.sceneId).toBe(`perto50-${run}`);
+	const decided = (approved: string[] = [], rejected: string[] = []) => ({
+		approved: new Set(approved.map((name) => `${name}-${run}`)),
+		rejected: new Set(rejected.map((name) => `${name}-${run}`)),
+	});
+	const findWith = (cbers: CbersImageService, decisions: ReturnType<typeof decided>) =>
+		cbers.findImage({ choice: 'auto', request, targetDate: '2024-07-01', lotRings, decisions });
+
+	it('cena limpa sobre o lote é aceita sem perguntar', async () => {
+		const image = await find(scenes([['limpa', '2024-07-02', 0]]));
+
+		expect(image).toMatchObject({ sceneId: `limpa0-${run}` });
+		expect(image!.needsReview).toBeUndefined();
 	});
 
-	it('sem nenhuma cena limpa, fica com a de menos nuvem entre as três primeiras aceitáveis', async () => {
+	it('a cena mais próxima em dúvida é perguntada; recusada, entra a próxima sem dúvida; aprovada, é usada', async () => {
+		const cbers = scenes([
+			['perto', '2024-07-02', 50],
+			['outra', '2024-07-20', 40],
+			['longe', '2024-08-10', 0],
+		]);
+
+		expect(await find(cbers)).toMatchObject({ sceneId: `perto50-${run}`, needsReview: true, lotCloudPct: 100 });
+		const afterReject = await findWith(cbers, decided([], ['perto50']));
+		expect(afterReject).toMatchObject({ sceneId: `longe0-${run}` });
+		expect(afterReject!.needsReview).toBeUndefined();
+		expect(await findWith(cbers, decided(['perto50']))).toMatchObject({ sceneId: `perto50-${run}` });
+		// Sem informar o lote, a escolha é só pela data e não há o que perguntar
+		expect((await cbers.findImage({ choice: 'auto', request, targetDate: '2024-07-01' }))!.needsReview).toBeUndefined();
+	});
+
+	it('recusada e sem nenhuma sem dúvida, pergunta a próxima em dúvida; recusadas todas, não há imagem', async () => {
 		const cbers = scenes([
 			['a', '2024-07-02', 50],
 			['b', '2024-07-10', 25],
 			['c', '2024-07-20', 40],
-			['d', '2024-08-20', 0],
 		]);
-		expect((await find(cbers))!.sceneId).toBe(`b25-${run}`);
+
+		expect(await findWith(cbers, decided([], ['a50']))).toMatchObject({ sceneId: `b25-${run}`, needsReview: true });
+		expect(await findWith(cbers, decided([], ['a50', 'b25', 'c40']))).toBeNull();
 	});
 });
 
@@ -196,6 +216,14 @@ describe('imagens avulsas de alta resolução', () => {
 			...changes,
 		};
 	}
+
+	it('avisa cada ano antes de buscar a imagem dele', async () => {
+		const onYear = vi.fn(async () => undefined);
+
+		await buildHighResImages({ ...input, years: [2023, 2024], onYear }, waybackDeps({ cbers: service() }));
+
+		expect(onYear.mock.calls).toEqual([[2023, 1, 2], [2024, 2, 2]]);
+	});
 
 	it('prefere o CBERS e nem consulta o Wayback', async () => {
 		const result = await buildHighResImages(input, waybackDeps({
@@ -324,20 +352,40 @@ describe('imagens avulsas de alta resolução', () => {
 		expect(result.notes.join(' ')).toContain('2024: a consulta das datas do Wayback falhou');
 	});
 
-	it('quando a falta de um ano impede a carta, para nele e não baixa os anos seguintes', async () => {
-		const searched: number[] = [];
-		const result = await buildHighResImages({ ...input, years: [2019, 2023, 2024], stopOnMissing: true }, waybackDeps({
-			discoverWayback: async () => ({ maxZoom: 18, vintages: [] }),
-			cbers: {
-				findImage: async (params: { targetDate: string }) => {
-					searched.push(Number(params.targetDate.slice(0, 4)));
-					return null;
-				},
-			} as unknown as CbersImageService,
+	it('guarda a miniatura da cena em dúvida para o analista responder', async () => {
+		const found = { sceneId: 'cena-duvida', acquiredAt: '2024-08-05', png: await png(100, 100), validPct: 100, cloudPct: 0, fusedBySicam: false, widthPx: 100, heightPx: 100, bboxUtm: insideScene, needsReview: true, lotCloudPct: 12.64 };
+
+		const result = await buildHighResImages(input, waybackDeps({ cbers: { findImage: async () => found } as unknown as CbersImageService }));
+
+		expect(result.pendingReviews).toEqual([{ year: 2024, sceneId: 'cena-duvida', acquiredAt: '2024-08-05', cloudPct: 12.6, thumbnailPng: expect.any(Buffer) }]);
+	});
+
+	it('diz quais anos ficaram sem imagem por falha de consulta, e não por não existir', async () => {
+		const noImage = { findImage: async () => null } as unknown as CbersImageService;
+		const absent = await buildHighResImages(input, waybackDeps({ cbers: noImage, discoverWayback: async () => ({ maxZoom: 18, vintages: [] }) }));
+		const incomplete = await buildHighResImages(input, waybackDeps({ cbers: noImage, discoverWayback: async () => ({ maxZoom: 18, vintages: [], incomplete: true }) }));
+		const tiles = await buildHighResImages(input, waybackDeps({
+			cbers: noImage,
+			composeWayback: async () => {
+				throw new Error('tiles fora');
+			},
+		}));
+		const catalog = await buildHighResImages({ ...input, years: [2023, 2024] }, waybackDeps({
+			cbers: noImage,
+			discoverWayback: async () => {
+				throw new Error('catálogo fora');
+			},
+		}));
+		// Consulta incompleta e tiles que falham no mesmo ano contam uma vez só
+		const both = await buildHighResImages(input, waybackDeps({
+			cbers: noImage,
+			discoverWayback: async () => ({ maxZoom: 18, vintages: [{ ...vintage, effectiveDate: '2024-06-20' }], incomplete: true }),
+			composeWayback: async () => {
+				throw new Error('tiles fora');
+			},
 		}));
 
-		expect(searched).toEqual([2019]);
-		expect(result.stoppedAtYear).toBe(2019);
+		expect([absent.failedYears, incomplete.failedYears, tiles.failedYears, catalog.failedYears, both.failedYears]).toEqual([[], [2024], [2024], [2023, 2024], [2024]]);
 	});
 
 	it('com o Wayback desligado não inventa imagem', async () => {

@@ -26,7 +26,10 @@ vi.mock('../src/service/cbersImageService.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../src/service/cbersImageService.js')>()),
 	default: mocks.cbers,
 }));
-vi.mock('../src/service/seriesHighResImages.js', () => ({ buildHighResImages: mocks.highRes }));
+// Cada teste diz só o que importa nas imagens; sem falar nada, não há cena em dúvida nem consulta que falhou
+vi.mock('../src/service/seriesHighResImages.js', () => ({
+	buildHighResImages: async (...args: unknown[]) => ({ pendingReviews: [], failedYears: [], ...(await mocks.highRes(...args)) }),
+}));
 vi.mock('../src/utils/geo/osmRoadsClient.js', () => ({ fetchOsmRoads: mocks.roads }));
 vi.mock('../src/utils/geo/cartography/pdfRenderer.js', () => ({ renderSheetsToPdfAndPngs: mocks.pdf }));
 vi.mock('../src/utils/geo/cartography/plateAnnex.js', async (importOriginal) => ({
@@ -128,6 +131,20 @@ describe('pacote da série: cenários do orquestrador', () => {
 
 		expect((result.manifest.files as Array<{ path: string }>).map((file) => file.path)).toContain('anos/2022/2022_alta_resolucao.jpg');
 		expect(mocks.highRes.mock.calls[0]![0].years).toEqual([2022, 2023, 2024]);
+	});
+
+	it('avisa qual ano está sendo baixado, com a barra andando entre 40% e 55%', async () => {
+		const progress = vi.fn(async () => undefined);
+		mocks.highRes.mockImplementation(async (input: { onYear: (year: number, position: number, total: number) => Promise<void> }) => {
+			await input.onYear(2022, 1, 3);
+			await input.onYear(2024, 3, 3);
+			return { files: [], items: [], notes: [], images: sharpMap([2022, 2023, 2024]) };
+		});
+
+		await buildSeriesPackage('s1', { ...OPTIONS, highRes: true, onProgress: progress });
+
+		expect(progress).toHaveBeenCalledWith(40, 'Baixando a imagem de 2022 (1 de 3)');
+		expect(progress).toHaveBeenCalledWith(50, 'Baixando a imagem de 2024 (3 de 3)');
 	});
 
 	it('usa a data da cena do ano, ou o meio do ano quando a cena não tem data', async () => {
@@ -303,10 +320,21 @@ describe('pacote da série: cenários do orquestrador', () => {
 			expect(html).toContain('usada a imagem do Esri Wayback');
 		});
 
-		it('busca interrompida num ano sem imagem: a mensagem cita só ele, não os que nem foram procurados', async () => {
-			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images: new Map(), stoppedAtYear: 2022 });
+		it('consulta de imagem que falhou bloqueia: imagem que existe não vira imagem borrada', async () => {
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: ['2022: falha ao baixar os tiles de alta resolução.'], images: new Map(), failedYears: [2022] });
 
-			await expect(buildSeriesPackage('s1', { ...OPTIONS, highRes: true })).rejects.toThrow(/ano\(s\) 2022\./);
+			const attempt = buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
+
+			await expect(attempt).rejects.toMatchObject({ errorCode: 'ERR_EMISSION_BLOCKED' });
+			await expect(attempt).rejects.toThrow(/ano\(s\) 2022\. Gere o pacote de novo/);
+		});
+
+		it('com cena em dúvida de nuvem, o pacote para e devolve as cenas para o analista responder', async () => {
+			const pending = [{ year: 2022, sceneId: 'cena-2022', acquiredAt: '2022-08-05', cloudPct: 12.6, thumbnailPng: Buffer.from('mini') }];
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images: sharpMap([2022, 2023, 2024]), pendingReviews: pending });
+
+			await expect(buildSeriesPackage('s1', { ...OPTIONS, highRes: true })).rejects.toMatchObject({ errorCode: 'ERR_IMAGE_REVIEW_REQUIRED', pending });
+			expect(mocks.pdf).not.toHaveBeenCalled();
 		});
 
 		it('anos com fusão salteados aparecem em trechos, sem afirmar fusão nos anos do meio', async () => {
@@ -357,14 +385,25 @@ describe('pacote da série: cenários do orquestrador', () => {
 			expect(html).toContain('Imagem do mapa: CBERS-4A/WPM 2 m (INPE), 10/07/2024.');
 		});
 
-		it('ano sem imagem nítida em nenhuma fonte: a carta não é emitida e a mensagem diz quais anos faltam e por quê', async () => {
-			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: ['2023: sem imagem CBERS de 2 m limpa sobre o lote e o Wayback está desligado.'], images: sharpMap([2022, 2024]) });
+		it('ano sem imagem nítida em nenhuma fonte entra com a de 10 m, avisando a baixa resolução', async () => {
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images: sharpMap([2022, 2024]) });
 
-			const attempt = buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
+			await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
 
-			await expect(attempt).rejects.toMatchObject({ errorCode: 'ERR_EMISSION_BLOCKED' });
-			await expect(attempt).rejects.toThrow(/ano\(s\) 2023\./);
-			await expect(attempt).rejects.toThrow(/Wayback está desligado/);
+			const html = mocks.pdf.mock.calls[0]![0] as string;
+			expect(html).toContain('10 m · ');
+			expect(html).toContain('Baixa resolução');
+			expect(html).toContain('2023: não há imagem nítida deste ano');
+			expect(html).toContain('Cena de 2023 ·');
+		});
+
+		it('ano de 10 m sem percentual de mata e sem fonte registrada ainda leva o aviso de baixa resolução', async () => {
+			mocks.series.findDetailById.mockResolvedValue(detail({ epochs: [epoch(2022), epoch(2023, { forestCoverPct: null, provider: null }), epoch(2024)] }));
+			mocks.highRes.mockResolvedValue({ files: [], items: [], notes: [], images: sharpMap([2022, 2024]) });
+
+			await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
+
+			expect(mocks.pdf.mock.calls[0]![0]).toMatch(/Baixa resolução(?! ·)/);
 		});
 
 		it('o fundo "sentinel" não é oferecido quando a imagem de 2 m é exigida: vale a escolha automática', async () => {
@@ -411,7 +450,7 @@ describe('pacote da série: cenários do orquestrador', () => {
 		expect(mocks.pdf.mock.calls[0]![0]).toContain('Âncora legal 2008');
 	});
 
-	it('com imagem de 2 m exigida, as âncoras Landsat (30 m) não são mostradas e o resumo explica; sem imagem de âncora, nada a explicar', async () => {
+	it('com imagem nítida esperada, a âncora Landsat continua aparecendo, marcada como de 30 m', async () => {
 		const base = { sensor: 'landsat-5', daysFromCutoff: -4, paired: true, clearedNowHa: 5, consolidatedHa: 3, afterCutoffHa: 2, ambiguousHa: 0, undeterminedHa: 0, forestCoverPct: 80 };
 		mocks.series.findDetailById.mockResolvedValue(detail({
 			series: {
@@ -427,11 +466,9 @@ describe('pacote da série: cenários do orquestrador', () => {
 		await buildSeriesPackage('s1', { ...OPTIONS, highRes: true });
 
 		const html = mocks.pdf.mock.calls[0]![0] as string;
-		// O painel da imagem some (a legenda dele tem "· 80% mata"); o quadro com o resultado da âncora continua
-		expect(html).not.toMatch(/Âncora legal 2008 · \d+% mata/);
-		expect(html).toContain('<h4>Âncora legal 2008 (');
-		expect(html).toContain('2008: imagem Landsat de 30 m não exibida');
-		// A âncora de 1998 desta série não guardou imagem: não há o que explicar
+		expect(html).toContain('Landsat 5 30 m · 18/07/2008');
+		expect(html).toContain('2008: imagem Landsat de 30 m (baixa resolução).');
+		// A âncora de 1998 desta série não guardou imagem: não há o que avisar
 		expect(html).not.toContain('1998: imagem Landsat');
 	});
 

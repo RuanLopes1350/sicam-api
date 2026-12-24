@@ -8,7 +8,7 @@ import { DomainError } from '../utils/helpers/domainError.js';
 export async function processSeriesExportJob(job: Job<SeriesExportJobPayload>): Promise<void> {
 	const { exportId, correlationId } = job.data;
 	try {
-		await seriesExportService.processExportJob(exportId, correlationId);
+		await seriesExportService.processExportJob(exportId, correlationId, (progress) => job.updateProgress(progress));
 	} catch (err) {
 		const isDomain4xx = err instanceof DomainError && err.statusCode >= 400 && err.statusCode < 500;
 		const maxAttempts = job.opts.attempts ?? 1;

@@ -3,10 +3,10 @@
 import sharp from 'sharp';
 import { logger } from '../config/loggerConfig.js';
 import { CBERS_FUSED_BY_SICAM_LABEL, CBERS_SOURCE_LABEL } from '../utils/geo/cbersClient.js';
-import { buildWorldFile, renderAoiMaskScenePng, type SceneFrame } from '../utils/geo/cartography/seriesImages.js';
+import { buildWorldFile, renderAoiMaskScenePng, type SceneFrame, renderNdviMarkingsScenePng } from '../utils/geo/cartography/seriesImages.js';
 import { composeWaybackUtmFramePng } from '../utils/geo/cartography/waybackPlateComposer.js';
 import { discoverLocalWaybackVintages, type WaybackVintageItem } from '../utils/geo/waybackClient.js';
-import cbersImageService, { buildCbersFrameRequest, type CbersImageService } from './cbersImageService.js';
+import cbersImageService, { buildCbersFrameRequest, type CbersImageService, type SceneDecisions } from './cbersImageService.js';
 import type { Bbox } from './seriesPackage/packageTypes.js';
 import { cropSharpImage, WAYBACK_SOURCE_LABEL, type SharpYearImage } from './seriesPackage/sharpImages.js';
 
@@ -28,8 +28,18 @@ export interface HighResResult {
 	notes: string[];
 	// Imagem nítida de cada ano (CBERS de 2 m ou, na falta, Wayback), usada no quadro temporal e nas pranchas
 	images: Map<number, SharpYearImage>;
-	// Ano em que a busca parou por não haver imagem (só quando a falta de um ano já impede a carta)
-	stoppedAtYear?: number;
+	// Cenas em dúvida de nuvem, esperando o analista aprovar ou recusar
+	pendingReviews: PendingImageReview[];
+	// Anos sem imagem porque uma consulta falhou (diferente de não existir imagem)
+	failedYears: number[];
+}
+
+export interface PendingImageReview {
+	year: number;
+	sceneId: string;
+	acquiredAt: string;
+	cloudPct: number;
+	thumbnailPng: Buffer;
 }
 
 export interface HighResInput {
@@ -43,8 +53,10 @@ export interface HighResInput {
 	aoiRings: ReadonlyArray<ReadonlyArray<[number, number]>>;
 	aoiCenterLonLat: [number, number];
 	useWayback: boolean;
-	// Para no primeiro ano sem imagem, em vez de baixar os outros para só depois recusar a carta
-	stopOnMissing?: boolean;
+	// Respostas do analista sobre as cenas em dúvida
+	decisions?: SceneDecisions;
+	// Avisa que a imagem de um ano começou a ser buscada (posição a partir de 1), para mostrar o andamento
+	onYear?: (year: number, position: number, total: number) => Promise<void>;
 }
 
 export interface HighResDependencies {
@@ -79,6 +91,12 @@ async function buildYearFiles(year: number, png: Buffer, frame: SceneFrame, aoiR
 	return { mainFile: `${base}.jpg`, files };
 }
 
+// Miniatura do lote, sem escurecer o entorno, para o analista julgar a nuvem. Amplia antes de desenhar o contorno.
+async function buildReviewThumbnail(png: Buffer, frame: SceneFrame, aoiRings: HighResInput['aoiRings']): Promise<Buffer> {
+	const { data, info } = await sharp(png).resize({ width: 480, height: 480, fit: 'inside' }).png().toBuffer({ resolveWithObject: true });
+	return renderNdviMarkingsScenePng(data, aoiRings, [], { ...frame, widthPx: info.width, heightPx: info.height });
+}
+
 // Só baixa (e guarda no cache) a imagem de 2 m de cada ano, sem montar arquivo nenhum. É o aquecimento do cache: quando
 // o pacote for gerado, os recortes já estão guardados. Devolve quantos anos tinham imagem. Falha de um ano não para os outros.
 export async function prefetchCbersImages(
@@ -103,7 +121,7 @@ export async function prefetchCbersImages(
 async function addFromCbers(year: number, input: HighResInput, deps: HighResDependencies, result: HighResResult): Promise<boolean> {
 	const fetchBbox = input.fetchBboxUtm ?? input.frame.bboxUtm;
 	const request = buildCbersFrameRequest(input.utmSrid, fetchBbox);
-	const image = await deps.cbers.findImage({ choice: 'auto', request, targetDate: input.dateOfYear(year), lotRings: input.aoiRings });
+	const image = await deps.cbers.findImage({ choice: 'auto', request, targetDate: input.dateOfYear(year), lotRings: input.aoiRings, decisions: input.decisions });
 	if (!image) {
 		return false;
 	}
@@ -124,6 +142,15 @@ async function addFromCbers(year: number, input: HighResInput, deps: HighResDepe
 	// Os arquivos avulsos cobrem só a moldura das imagens avulsas
 	const cropped = await cropSharpImage(sharpImage, input.frame.bboxUtm);
 	const frame = { ...input.frame, widthPx: cropped.widthPx, heightPx: cropped.heightPx };
+	if (image.needsReview) {
+		result.pendingReviews.push({
+			year,
+			sceneId: image.sceneId,
+			acquiredAt: image.acquiredAt,
+			cloudPct: Number(image.lotCloudPct!.toFixed(1)),
+			thumbnailPng: await buildReviewThumbnail(cropped.png, frame, input.aoiRings),
+		});
+	}
 	const { mainFile, files } = await buildYearFiles(year, cropped.png, frame, input.aoiRings);
 	result.files.push(...files);
 	result.items.push({
@@ -205,6 +232,7 @@ async function addFromWayback(
 	}
 	if (!composed) {
 		result.notes.push(`${year}: falha ao baixar os tiles de alta resolução.`);
+		result.failedYears.push(year);
 		return;
 	}
 
@@ -251,18 +279,14 @@ export async function buildHighResImages(
 	input: HighResInput,
 	deps: HighResDependencies = DEFAULT_DEPENDENCIES,
 ): Promise<HighResResult> {
-	const result: HighResResult = { files: [], items: [], notes: [], images: new Map() };
+	const result: HighResResult = { files: [], items: [], notes: [], images: new Map(), pendingReviews: [], failedYears: [] };
 	// O catálogo do Wayback só é consultado se algum ano ficar sem CBERS
 	let vintages: readonly WaybackVintageItem[] | null = null;
 	let waybackDown = false;
 	let waybackIncomplete = false;
 
-	for (const year of input.years) {
-		const previous = input.years[input.years.indexOf(year) - 1];
-		if (input.stopOnMissing && previous !== undefined && !result.images.has(previous)) {
-			result.stoppedAtYear = previous;
-			break;
-		}
+	for (const [index, year] of input.years.entries()) {
+		await input.onYear?.(year, index + 1, input.years.length);
 		const started = Date.now();
 		const found = await addFromCbers(year, input, deps, result);
 		logger.info({ year, found, ms: Date.now() - started }, 'Imagem de 2 m do ano buscada.');
@@ -270,6 +294,9 @@ export async function buildHighResImages(
 			continue;
 		}
 		if (!input.useWayback || waybackDown) {
+			if (waybackDown) {
+				result.failedYears.push(year);
+			}
 			result.notes.push(`${year}: sem imagem CBERS de 2 m limpa sobre o lote e o Wayback ${waybackDown ? 'está fora do ar' : 'está desligado'}.`);
 			continue;
 		}
@@ -282,10 +309,14 @@ export async function buildHighResImages(
 			}
 			await addFromWayback(year, vintages, input, deps, result);
 			if (waybackIncomplete && !result.images.has(year)) {
+				if (!result.failedYears.includes(year)) {
+					result.failedYears.push(year);
+				}
 				result.notes.push(`${year}: a consulta das datas do Wayback falhou para algumas fotos; gere o pacote de novo.`);
 			}
 		} catch (error) {
 			result.notes.push(`${year}: sem imagem CBERS de 2 m limpa sobre o lote e o catálogo Wayback está fora do ar.`);
+			result.failedYears.push(year);
 			logger.warn({ err: error }, 'Alta resolução Wayback indisponível na exportação da série.');
 			// Os próximos anos ainda procuram o CBERS; só o Wayback deixa de ser tentado
 			waybackDown = true;

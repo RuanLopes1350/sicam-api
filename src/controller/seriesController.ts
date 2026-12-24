@@ -68,6 +68,18 @@ class SeriesController {
 		return seriesExportService.listExports(request.params);
 	}
 
+	async listImageReviews(request: FastifyRequest) {
+		assertAuthorizedUser(request.authUser, ['admin', 'analyst', 'auditor']);
+		assertRequiredParams(request.params, ['seriesId']);
+		return seriesExportService.listImageReviews(request.params);
+	}
+
+	async decideImageReview(request: FastifyRequest) {
+		const actor = assertAuthorizedUser(request.authUser, ['analyst']);
+		assertRequiredParams(request.params, ['seriesId', 'reviewId']);
+		return seriesExportService.decideImageReview(request.params, request.body, actor, extractClientContext(request));
+	}
+
 	async listMainImageOptions(request: FastifyRequest) {
 		return seriesExportService.listMainImageOptions(request.params);
 	}

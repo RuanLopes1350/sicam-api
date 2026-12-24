@@ -185,3 +185,26 @@ export const seriesExports = pgTable('series_exports', {
 	queuedAt: timestamp('queued_at', { withTimezone: true }).notNull().defaultNow(),
 	finishedAt: timestamp('finished_at', { withTimezone: true }),
 });
+
+// Cenas em dúvida de nuvem sobre o lote e a resposta do analista
+export const seriesImageReviews = pgTable(
+	'series_image_reviews',
+	{
+		id: uuid('id').primaryKey().defaultRandom(),
+		seriesId: uuid('series_id')
+			.notNull()
+			.references(() => analysisSeries.id, { onDelete: 'cascade' }),
+		year: integer('year').notNull(),
+		sceneId: text('scene_id').notNull(),
+		acquiredAt: text('acquired_at').notNull(),
+		cloudPct: numeric('cloud_pct', { precision: 5, scale: 1 }).notNull(),
+		// PNG pequeno do lote, em base64
+		thumbnailPng: text('thumbnail_png').notNull(),
+		// Vazio enquanto ninguém respondeu
+		decision: text('decision').$type<'approved' | 'rejected'>(),
+		decidedBy: uuid('decided_by').references(() => users.id, { onDelete: 'restrict' }),
+		decidedAt: timestamp('decided_at', { withTimezone: true }),
+		createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+	},
+	(t) => [unique('series_image_reviews_series_scene_key').on(t.seriesId, t.sceneId)],
+);

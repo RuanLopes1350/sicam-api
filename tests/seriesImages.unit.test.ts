@@ -8,6 +8,7 @@ import {
 	renderNdviMarkingsScenePng,
 	renderNdviMarkingsTransparentPng,
 } from '../src/utils/geo/cartography/seriesImages.js';
+import { projectCoords } from '../src/utils/geo/projRegistry.js';
 
 // Raster sintético 100x80 px (10 m) cobrindo E 800000..801000, N 8590000..8590800 (UTM 31980)
 async function rgb(): Promise<Buffer> {
@@ -63,6 +64,24 @@ describe('imagens avulsas da série', () => {
 		for (const buf of [mask, marks]) {
 			expect((await sharp(buf).metadata()).width).toBe(frame.widthPx);
 		}
+	});
+
+	it('a borda do lote fica fina mesmo numa imagem pequena de grade muito ampliada', async () => {
+		const src = await rgb();
+		const frame = { ...(await buildSceneFrame(src, BBOX, 31980, 2)), upscale: 40 };
+		const clean = await renderCleanScenePng(src, frame);
+		const toLonLat = (e: number, n: number) => projectCoords('EPSG:31980', 'EPSG:4674', e, n) as [number, number];
+		const square = [[toLonLat(800400, 8590300), toLonLat(800600, 8590300), toLonLat(800600, 8590500), toLonLat(800400, 8590500), toLonLat(800400, 8590300)]];
+
+		const { data, info } = await sharp(await renderAoiMaskScenePng(clean, square, frame)).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+
+		let yellow = 0;
+		for (let i = 0; i < data.length; i += info.channels) {
+			if (data[i]! > 200 && data[i + 1]! > 150 && data[i + 2]! < 90) yellow++;
+		}
+		// O perímetro de 40 x 40 px tem 160 px: uma borda fina pinta pouco mais que isso
+		expect(yellow).toBeGreaterThan(50);
+		expect(yellow).toBeLessThan(500);
 	});
 
 	it('largura mínima pedida amplia mais que o fator básico', async () => {

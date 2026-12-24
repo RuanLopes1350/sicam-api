@@ -10,6 +10,7 @@ import runEventsRepository from '../src/repository/runEventsRepository.js';
 import { runSeed } from '../src/seeds/seedOperators.js';
 import runService from '../src/service/runService.js';
 import sceneService from '../src/service/sceneService.js';
+import seriesImageReviewRepository from '../src/repository/seriesImageReviewRepository.js';
 import seriesExportService from '../src/service/seriesExportService.js';
 import seriesService from '../src/service/seriesService.js';
 import {
@@ -634,6 +635,23 @@ describe('Fase 1 - Séries multitemporais (planejamento, épocas e comparações
 		const zip = await app.inject({ method: 'GET', url: `/api/v1/series-exports/${exportId}/download?artifact=zip`, headers: { authorization: `Bearer ${analystToken}` } });
 		expect(zip.statusCode).toBe(200);
 		expect(zip.headers['content-type']).toBe('application/zip');
+
+		// Conferência de nuvem: guarda sem duplicar, lista, responde e audita
+		const review = { seriesId, year: 2022, sceneId: 'cena-em-duvida', acquiredAt: '2022-08-05', cloudPct: '12.6', thumbnailPng: 'bWluaQ==' };
+		await seriesImageReviewRepository.addMissing([review]);
+		await seriesImageReviewRepository.addMissing([review]);
+		const url = `/api/v1/series/${seriesId}/image-reviews`;
+		const headers = { authorization: `Bearer ${analystToken}` };
+		const listed = (await app.inject({ method: 'GET', url, headers })).json();
+		expect(listed.items).toHaveLength(1);
+		expect(listed.items[0]).toMatchObject({ year: 2022, cloudPct: 12.6, decision: null });
+		const answered = await app.inject({ method: 'PUT', url: `${url}/${listed.items[0].id}`, headers, payload: { decision: 'rejected' } });
+		expect(answered.statusCode).toBe(200);
+		expect(answered.json().decision).toBe('rejected');
+		const unknownReview = await app.inject({ method: 'PUT', url: `${url}/${randomUUID()}`, headers, payload: { decision: 'approved' } });
+		expect(unknownReview.statusCode).toBe(404);
+		const reviewed = await getPool().query("SELECT action FROM audit_logs WHERE entity_id = $1 AND action = 'series_image_reviewed'", [seriesId]);
+		expect(reviewed.rows).toHaveLength(1);
 
 		const audit = await getPool().query("SELECT action FROM audit_logs WHERE entity_id = $1 AND action IN ('series_export_generated','series_export_downloaded')", [seriesId]);
 		expect(audit.rows.map((r: { action: string }) => r.action).sort()).toEqual(['series_export_downloaded', 'series_export_downloaded', 'series_export_generated']);

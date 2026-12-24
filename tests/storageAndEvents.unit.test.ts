@@ -6,7 +6,7 @@ const s3 = vi.hoisted(() => ({ send: vi.fn(), ensurePrivateBucket: vi.fn() }));
 const redis = vi.hoisted(() => ({
 	publish: vi.fn(),
 	subscriber: { on: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), quit: vi.fn(), disconnect: vi.fn() },
-	queue: { add: vi.fn() },
+	queue: { add: vi.fn(), getJob: vi.fn() },
 }));
 
 vi.mock('../src/config/s3Config.js', () => ({ getS3Client: () => ({ send: s3.send }), ensurePrivateBucket: s3.ensurePrivateBucket }));
@@ -98,6 +98,19 @@ describe('fila e eventos de execução', () => {
 		expect(await events.enqueueSeriesPlanningJob({ seriesId: 's1' } as never)).toBe('s1');
 		expect(await events.enqueueSeriesExportJob({ exportId: 'x1' } as never)).toBe('x1');
 		expect(await events.enqueueCartographyExportJob({ runId: 'r1' } as never)).toBe('r1');
+	});
+
+	it('lê o andamento do pacote no job da fila; sem job, sem andamento ou com o Redis fora, devolve null', async () => {
+		redis.queue.getJob.mockResolvedValueOnce({ progress: { pct: 40, step: 'Baixando', extra: 1 } });
+		expect(await events.getSeriesExportProgress('x1')).toEqual({ pct: 40, step: 'Baixando' });
+		expect(redis.queue.getJob).toHaveBeenCalledWith('series-export-x1');
+
+		for (const job of [undefined, { progress: 0 }, { progress: {} }, { progress: { pct: 1 } }]) {
+			redis.queue.getJob.mockResolvedValueOnce(job);
+			expect(await events.getSeriesExportProgress('x1')).toBeNull();
+		}
+		redis.queue.getJob.mockRejectedValueOnce(new Error('redis fora'));
+		expect(await events.getSeriesExportProgress('x1')).toBeNull();
 	});
 
 	it('publica o evento no canal da execução e devolve o envelope', async () => {

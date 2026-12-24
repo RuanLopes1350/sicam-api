@@ -4,11 +4,13 @@
 import { env } from '../config/env.js';
 import { logger } from '../config/loggerConfig.js';
 import { DomainError } from '../utils/helpers/domainError.js';
+import { ImageReviewRequiredError } from '../utils/helpers/imageReviewRequired.js';
 import { buildDeterministicZipBuffer } from '../utils/geo/cartography/manifestAndZipBuilder.js';
 import { renderSheetsToPdfAndPngs } from '../utils/geo/cartography/pdfRenderer.js';
 import { buildPlateAnnexPages } from '../utils/geo/cartography/plateAnnex.js';
 import { computeLockedCartographicFrame, MIN_SERIES_SCALE_DENOMINATOR } from '../utils/geo/cartography/scaleAndLayout.js';
 import { buildTemporalSheets, wrapSheetsHtml } from '../utils/geo/cartography/seriesPlates.js';
+import type { SceneDecisions } from './cbersImageService.js';
 import { loadSeriesData } from './seriesPackage/loadSeriesData.js';
 import { buildMainSheetEntry } from './seriesPackage/mainSheet.js';
 import { createFileCollector } from './seriesPackage/packageFiles.js';
@@ -28,6 +30,8 @@ export interface SeriesPackageOptions {
 	highRes?: boolean;
 	// Fundo do mapa principal: 'auto' (padrão), 'sentinel' ou o identificador de uma cena CBERS
 	mainImage?: string;
+	// Respostas do analista sobre as cenas em dúvida de nuvem
+	imageDecisions?: SceneDecisions;
 	// 'aoi' (padrão): recorta na AOI + 25% de margem; 'contexto': raster inteiro da grade canônica
 	focus?: 'aoi' | 'contexto';
 	// Escala de renderização dos PNGs das pranchas (2 ≈ 190 DPI; 3.125 ≈ 300 DPI)
@@ -62,14 +66,12 @@ function startPeakMemorySampler() {
 	};
 }
 
-// Âncoras Landsat (30 m) não são mostradas quando só imagem de 2 m pode aparecer; o aviso diz isso e onde ver o resultado
-function anchorImageNotes(anchors: ReadonlyArray<{ year: number; rgbStorageKey?: string | null }>, requireSharp: boolean): string[] {
-	if (!requireSharp) {
+// Âncoras Landsat são de 30 m: aparecem, e o resumo avisa que a resolução é baixa
+function anchorImageNotes(anchors: ReadonlyArray<{ year: number; rgbStorageKey?: string | null }>, expectSharp: boolean): string[] {
+	if (!expectSharp) {
 		return [];
 	}
-	return anchors
-		.filter((anchor) => anchor.rgbStorageKey)
-		.map((anchor) => `${anchor.year}: imagem Landsat de 30 m não exibida (resolução insuficiente para ver o lote); o resultado da âncora segue no quadro de áreas.`);
+	return anchors.filter((anchor) => anchor.rgbStorageKey).map((anchor) => `${anchor.year}: imagem Landsat de 30 m (baixa resolução).`);
 }
 
 // Roda um passo e guarda quanto ele levou
@@ -109,17 +111,24 @@ export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOp
 		const imagesStart = Date.now();
 		const images = await timed(steps, 'imagensAvulsasMs', () => renderSceneImages(data, { upscale, focus }, files));
 		await progress(40, 'Baixando imagens de alta resolução ano a ano');
-		const highRes = await timed(steps, 'altaResolucaoMs', () => addHighResolutionImages(data, images, files, useHighRes, lockedFrame.mapBboxUtm));
-		// Nenhum ano pode ficar de fora da carta, e nenhum pode sair borrado: sem imagem nítida em algum ano, não emite
-		// Se a busca parou num ano sem imagem, os seguintes nem foram procurados: só aquele é citado
-		const missing = highRes.stoppedAtYear === undefined ? data.years.filter((year) => !images.sharpByYear.has(year)) : [highRes.stoppedAtYear];
-		const yearsWithoutImage = images.requireSharp ? missing : [];
-		if (yearsWithoutImage.length > 0) {
+		// O download é a parte mais demorada: a barra anda de 40% a 55% conforme os anos
+		const onYear = (year: number, position: number, total: number) =>
+			progress(40 + Math.floor((15 * (position - 1)) / total), `Baixando a imagem de ${year} (${position} de ${total})`);
+		const highRes = await timed(steps, 'altaResolucaoMs', () => addHighResolutionImages(data, images, files, useHighRes, lockedFrame.mapBboxUtm, onYear, opts.imageDecisions));
+		// Imagem que existe mas não baixou não vira imagem borrada: nesse caso a carta espera
+		if (images.requireSharp && highRes.failedYears.length > 0) {
 			throw new DomainError(
 				'ERR_EMISSION_BLOCKED',
-				`Sem imagem nítida (CBERS de 2 m ou Wayback) para o(s) ano(s) ${yearsWithoutImage.join(', ')}. A carta não é emitida com ano faltando nem com imagem borrada. ${highRes.notes.join(' ')}`.trim(),
+				`A consulta de imagens falhou para o(s) ano(s) ${highRes.failedYears.join(', ')}. Gere o pacote de novo daqui a pouco. ${highRes.notes.join(' ')}`.trim(),
 			);
 		}
+		if (highRes.pendingReviews.length > 0) {
+			throw new ImageReviewRequiredError(highRes.pendingReviews);
+		}
+		// Ano sem imagem nítida em nenhuma fonte entra com a de 10 m, e o resumo diz isso
+		const lowResolutionNotes = (images.requireSharp ? data.years.filter((year) => !images.sharpByYear.has(year)) : []).map(
+			(year) => `${year}: não há imagem nítida deste ano; a carta mostra a imagem de 10 m usada no cálculo (baixa resolução).`,
+		);
 		await timed(steps, 'marcacoesMs', () => addComparisonMarkings(data, images, files));
 		timings.images = Date.now() - imagesStart;
 
@@ -129,7 +138,7 @@ export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOp
 		const fingerprint = computeFingerprint(data);
 		const commonWithInset = await timed(steps, 'comunsDasPranchasMs', () => buildSheetCommons({ data, lockedFrame, fingerprint, issuer: opts.issuer, emittedAt, sharpByYear: images.sharpByYear }));
 		const anchors = listAnchors(series.planSummary);
-		const imageNotes = [...highRes.notes, ...anchorImageNotes(anchors, images.requireSharp)];
+		const imageNotes = [...highRes.notes, ...lowResolutionNotes, ...anchorImageNotes(anchors, images.requireSharp)];
 		const outcomeLabel = planOutcomeLabel(series.planSummary);
 		const automaticAreas = buildAutomaticAreas(data);
 
@@ -148,6 +157,7 @@ export async function buildSeriesPackage(seriesId: string, opts: SeriesPackageOp
 					automaticAreas,
 					outcomeLabel,
 					mainImageChoice: opts.mainImage ?? 'auto',
+					imageDecisions: opts.imageDecisions,
 					files,
 				}),
 			),

@@ -55,6 +55,11 @@ export const ERROR_CATALOG = {
 		slug: 'invalid-geometry',
 		title: 'Geometria da área de interesse inválida',
 	},
+	ERR_IMAGE_REVIEW_REQUIRED: {
+		status: 409,
+		title: 'Há imagens para conferir',
+		slug: 'image-review-required',
+	},
 	ERR_EMISSION_BLOCKED: {
 		status: 422,
 		slug: 'emission-blocked',
