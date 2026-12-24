@@ -2,6 +2,7 @@ import { importPKCS8, importSPKI, jwtVerify, SignJWT, type KeyLike } from 'jose'
 import type { StacProvider } from '../config/db/schema/enums.js';
 import { env } from '../config/env.js';
 import caseRepository from '../repository/caseRepository.js';
+import { isAoiHazy } from '../utils/geo/haze.js';
 import { computeAoiSclMetrics, type SclTileInput } from '../utils/geo/sclAnalyzer.js';
 import { renderAoiCenteredScenePreview } from '../utils/geo/scenePreviewRenderer.js';
 import {
@@ -169,7 +170,17 @@ export type SclEvaluatorFn = (params: {
 	aoiGeoJson: AoiPolygonGeoJson;
 	utmSrid: number;
 	sclTiles: ReadonlyArray<SclTileInput>;
-}) => Promise<{ aoiCloudPct: number; aoiCoveragePct: number }>;
+	// Itens da passagem: a medida de fumaça lê a banda azul deles
+	items?: ReadonlyArray<NormalizedStacItem>;
+}) => Promise<{ aoiCloudPct: number; aoiCoveragePct: number; hazy?: boolean }>;
+
+// Nuvem e cobertura pela SCL; fumaça pela banda azul, porque a SCL não a enxerga.
+// Uma leitura depois da outra, para não dobrar os pedidos simultâneos ao catálogo.
+export async function evaluateSceneOverAoi(params: Parameters<SclEvaluatorFn>[0]) {
+	const metrics = await computeAoiSclMetrics(params);
+	const hazy = await isAoiHazy({ aoiGeoJson: params.aoiGeoJson, utmSrid: params.utmSrid, items: params.items! });
+	return { ...metrics, hazy };
+}
 
 // RF-13: Deduplica reprocessamentos do mesmo tile MGRS e agrupa tiles adjacentes da mesma passagem em mosaico único
 export function groupItemsIntoPassCandidates(items: ReadonlyArray<NormalizedStacItem>): Array<{
@@ -245,7 +256,7 @@ export class SceneService {
 		circuitBreaker?: StacCircuitBreaker;
 	}) {
 		this.catalogAdapter = deps?.catalogAdapter ?? new HttpStacCatalogAdapter();
-		this.sclEvaluator = deps?.sclEvaluator ?? computeAoiSclMetrics;
+		this.sclEvaluator = deps?.sclEvaluator ?? evaluateSceneOverAoi;
 		this.circuitBreaker = deps?.circuitBreaker ?? new StacCircuitBreaker();
 	}
 
@@ -372,70 +383,80 @@ export class SceneService {
 			}),
 		);
 
-		// Limita a leitura COG SCL aos candidatos pré-filtrados mais promissores
-		const grouped = groupItemsIntoPassCandidates(rawItems).slice(0, limit * 2);
+		// Limita a leitura das imagens aos candidatos pré-filtrados mais promissores
+		const grouped = groupItemsIntoPassCandidates(rawItems);
+		const batchSize = limit * 2;
 
-		const evaluated = await mapWithConcurrency(
-			grouped,
-			SCL_EVAL_CONCURRENCY,
-			async (group): Promise<SceneCandidate | null> => {
-				try {
-					const sclTiles: SclTileInput[] = group.tiles.map((t) => ({
-						href: t.sclHref,
-						projEpsg: t.projEpsg,
-						isInpeBdc: t.provider === 'inpe_bdc',
-					}));
+		const evaluateGroup = async (group: (typeof grouped)[number]): Promise<SceneCandidate | null> => {
+			try {
+				const sclTiles: SclTileInput[] = group.tiles.map((t) => ({
+					href: t.sclHref,
+					projEpsg: t.projEpsg,
+					isInpeBdc: t.provider === 'inpe_bdc',
+				}));
 
-					const metrics = await this.sclEvaluator({
-						aoiGeoJson: envelope.aoiGeoJson,
-						utmSrid: envelope.utmSrid,
-						sclTiles,
-					});
+				const metrics = await this.sclEvaluator({
+					aoiGeoJson: envelope.aoiGeoJson,
+					utmSrid: envelope.utmSrid,
+					sclTiles,
+					items: group.tiles,
+				});
 
-					if (metrics.aoiCoveragePct <= 0) {
-						return null;
-					}
-
-					const primaryTile = group.tiles[0]!;
-					const avgGlobalCloud = Number(
-						(
-							group.tiles.reduce((acc, t) => acc + t.globalCloudPct, 0) / group.tiles.length
-						).toFixed(2),
-					);
-
-					const previewToken = await signScenePreviewToken({
-						caseId,
-						provider: group.provider,
-						collection: group.collection,
-						itemId: primaryTile.id,
-						itemIds: group.tiles.map((t) => t.id),
-					});
-
-					return {
-						candidateKey: group.candidateKey,
-						provider: group.provider,
-						collection: group.collection,
-						itemIds: group.tiles.map((t) => t.id),
-						isMultiTile: group.tiles.length > 1,
-						acquiredAt: primaryTile.acquiredAt,
-						globalCloudPct: avgGlobalCloud,
-						aoiCloudPct: metrics.aoiCloudPct,
-						aoiCoveragePct: metrics.aoiCoveragePct,
-						processingBaseline: primaryTile.processingBaseline,
-						boaOffsetApplied: group.tiles.some((t) => t.boaOffsetApplied),
-						previewUrl: `/api/v1/cases/${caseId}/scenes/preview?token=${encodeURIComponent(previewToken)}`,
-					};
-				} catch {
-					// Se a leitura HTTP Range de uma cena específica falhar, descarta apenas aquela cena candidata
+				if (metrics.aoiCoveragePct <= 0) {
 					return null;
 				}
-			},
-		);
 
-		const validCandidates = evaluated.filter((c): c is SceneCandidate => c !== null);
+				const primaryTile = group.tiles[0]!;
+				const avgGlobalCloud = Number(
+					(
+						group.tiles.reduce((acc, t) => acc + t.globalCloudPct, 0) / group.tiles.length
+					).toFixed(2),
+				);
 
-		// RF-12: Ordena da cena mais limpa dentro da AOI para a mais nublada
+				const previewToken = await signScenePreviewToken({
+					caseId,
+					provider: group.provider,
+					collection: group.collection,
+					itemId: primaryTile.id,
+					itemIds: group.tiles.map((t) => t.id),
+				});
+
+				return {
+					candidateKey: group.candidateKey,
+					provider: group.provider,
+					collection: group.collection,
+					itemIds: group.tiles.map((t) => t.id),
+					isMultiTile: group.tiles.length > 1,
+					acquiredAt: primaryTile.acquiredAt,
+					globalCloudPct: avgGlobalCloud,
+					aoiCloudPct: metrics.aoiCloudPct,
+					aoiCoveragePct: metrics.aoiCoveragePct,
+					hazy: metrics.hazy ?? false,
+					processingBaseline: primaryTile.processingBaseline,
+					boaOffsetApplied: group.tiles.some((t) => t.boaOffsetApplied),
+					previewUrl: `/api/v1/cases/${caseId}/scenes/preview?token=${encodeURIComponent(previewToken)}`,
+				};
+			} catch {
+				// Se a leitura HTTP Range de uma cena específica falhar, descarta apenas aquela cena candidata
+				return null;
+			}
+		};
+
+		// Se todas as cenas avaliadas têm fumaça, segue para as próximas: a limpa pode estar mais adiante
+		const validCandidates: SceneCandidate[] = [];
+		let evaluatedGroups = 0;
+		do {
+			const batch = grouped.slice(evaluatedGroups, evaluatedGroups + batchSize);
+			evaluatedGroups += batch.length;
+			const evaluated = await mapWithConcurrency(batch, SCL_EVAL_CONCURRENCY, evaluateGroup);
+			validCandidates.push(...evaluated.filter((c): c is SceneCandidate => c !== null));
+		} while (evaluatedGroups < grouped.length && validCandidates.length > 0 && validCandidates.every((c) => c.hazy));
+
+		// RF-12: Ordena da cena mais limpa dentro da AOI para a mais nublada; as com fumaça vão para o fim
 		validCandidates.sort((a, b) => {
+			if (a.hazy !== b.hazy) {
+				return Number(a.hazy) - Number(b.hazy);
+			}
 			if (a.aoiCloudPct !== b.aoiCloudPct) {
 				return a.aoiCloudPct - b.aoiCloudPct;
 			}
@@ -449,7 +470,7 @@ export class SceneService {
 			candidates: validCandidates.slice(0, limit),
 			providerWarnings: Array.from(providerWarnings.values()),
 			anyProviderSucceeded,
-			evaluatedGroups: grouped.length,
+			evaluatedGroups,
 		};
 	}
 

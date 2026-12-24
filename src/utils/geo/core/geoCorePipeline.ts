@@ -1,3 +1,4 @@
+import { isHazy } from '../haze.js';
 import type { FeatureClass, StacProvider } from '../../../config/db/schema/enums.js';
 import type { RunDataQuality, RunSceneDataQuality } from '../../../config/db/schema/runs.js';
 import { DomainError } from '../../helpers/domainError.js';
@@ -399,6 +400,14 @@ export async function runGeoCoreAnalysisPipeline(params: {
 	const t0Quality = evaluateSceneDataQuality('T0', t0, aoiMask);
 	const t1Quality = evaluateSceneDataQuality('T1', t1, aoiMask);
 	const warnings: string[] = [];
+	for (const [label, scene] of [
+		['T0', t0],
+		['T1', t1],
+	] as const) {
+		if (isHazy(scene.blue)) {
+			warnings.push(`${label}: fumaça ou névoa sobre a área; a mata em pé pode aparecer como desmatada. Refaça a análise com outra data.`);
+		}
+	}
 	for (const [label, q] of [
 		['T0', t0Quality],
 		['T1', t1Quality],

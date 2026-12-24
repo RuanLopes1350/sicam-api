@@ -87,6 +87,12 @@ describe('decideEpochCandidate', () => {
 		expect(d.rejectionReason).toMatch(/^HIGH_AOI_CLOUD/);
 	});
 
+	it('rejeita cena com fumaça, mesmo sem nuvem nenhuma', () => {
+		const d = decideEpochCandidate({ aoiCloudPct: 0, aoiCoveragePct: 100, hazy: true }, limits);
+		expect(d.status).toBe('unusable');
+		expect(d.rejectionReason).toMatch(/^SMOKE_OR_HAZE/);
+	});
+
 	it('rejeita por cobertura baixa antes de avaliar nuvem', () => {
 		const d = decideEpochCandidate({ aoiCloudPct: 99, aoiCoveragePct: 60 }, limits);
 		expect(d.rejectionReason).toMatch(/^LOW_AOI_COVERAGE/);

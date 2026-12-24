@@ -7317,6 +7317,9 @@
                           "aoiCoveragePct": {
                             "type": "number"
                           },
+                          "hazy": {
+                            "type": "boolean"
+                          },
                           "processingBaseline": {
                             "type": [
                               "string",
@@ -7340,6 +7343,7 @@
                           "globalCloudPct",
                           "aoiCloudPct",
                           "aoiCoveragePct",
+                          "hazy",
                           "processingBaseline",
                           "boaOffsetApplied",
                           "previewUrl"
@@ -7388,6 +7392,9 @@
                           "aoiCoveragePct": {
                             "type": "number"
                           },
+                          "hazy": {
+                            "type": "boolean"
+                          },
                           "processingBaseline": {
                             "type": [
                               "string",
@@ -7411,6 +7418,7 @@
                           "globalCloudPct",
                           "aoiCloudPct",
                           "aoiCoveragePct",
+                          "hazy",
                           "processingBaseline",
                           "boaOffsetApplied",
                           "previewUrl"

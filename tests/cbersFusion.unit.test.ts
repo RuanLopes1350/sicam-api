@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { estimateCloudPct, estimateCloudPctFromDn, fuseDetailInjection, NO_DATA_RGB, percentileOfPositive } from '../src/utils/geo/cbersFusion.js';
+import { estimateCloudPct, estimateCloudPctFromDn, fuseDetailInjection, NO_DATA_RGB, percentileOfPositive, stretchContrast } from '../src/utils/geo/cbersFusion.js';
 
 // Grade 4 x 1: cada lista tem um valor por pixel
 function grid(values: number[]) {
@@ -128,5 +128,30 @@ describe('estimativa de nuvem pelos números digitais', () => {
 		expect(estimateCloudPctFromDn([900, 0], [900, 500], [900, 500])).toBe(100);
 		expect(estimateCloudPctFromDn([0], [500], [500])).toBe(0);
 		expect(estimateCloudPctFromDn([], [], [])).toBe(0);
+	});
+});
+
+describe('contraste da imagem pronta', () => {
+	const NO_DATA = [...NO_DATA_RGB];
+	// Um pixel sem dado seguido de duas metades iguais, uma de cada cor
+	const halves = (first: number[], second: number[]) =>
+		Buffer.from([NO_DATA, ...Array<number[]>(500).fill(first), ...Array<number[]>(500).fill(second)].flat());
+	const at = (rgb: Buffer, pixel: number) => [...rgb.subarray(pixel * 3, pixel * 3 + 3)];
+
+	it('estica cada cor até a escala inteira e não mexe no que está sem dado', () => {
+		const rgb = halves([100, 140, 180], [120, 150, 195]);
+
+		expect(stretchContrast(rgb)).toBe(true);
+
+		expect([at(rgb, 0), at(rgb, 1), at(rgb, 1000)]).toEqual([NO_DATA, [0, 0, 0], [255, 255, 255]]);
+	});
+
+	it('imagem apagada demais fica como está, para não inventar cores', () => {
+		const rgb = halves([100, 140, 180], [120, 149, 195]);
+		const original = Buffer.from(rgb);
+
+		expect(stretchContrast(rgb)).toBe(false);
+
+		expect(rgb.equals(original)).toBe(true);
 	});
 });

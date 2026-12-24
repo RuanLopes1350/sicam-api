@@ -39,6 +39,8 @@ export const SceneCandidateSchema = z
 		globalCloudPct: z.number(),
 		aoiCloudPct: z.number(),
 		aoiCoveragePct: z.number(),
+		// Fumaça ou névoa sobre a região: o NDVI dessa cena não é confiável
+		hazy: z.boolean(),
 		processingBaseline: z.string().nullable(),
 		boaOffsetApplied: z.boolean(),
 		previewUrl: z.string(),

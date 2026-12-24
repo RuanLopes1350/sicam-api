@@ -72,6 +72,53 @@ function toByte(unit: number): number {
 	return Math.max(0, Math.min(255, Math.round(unit * 255)));
 }
 
+// Menor variação, em níveis de 0 a 255, que a cor mais apagada precisa ter para o contraste valer. Medido em recortes
+// reais do INPE: uma cena inútil tinha 6 níveis, e a pior que ainda mostrava o lote tinha 15
+const MIN_COLOR_SPAN = 10;
+
+function isNoData(rgb: Buffer, start: number): boolean {
+	return rgb[start] === NO_DATA_RGB[0] && rgb[start + 1] === NO_DATA_RGB[1] && rgb[start + 2] === NO_DATA_RGB[2];
+}
+
+// Mesmo ajuste de `stretchOf`, para uma cor de 8 bits: contar quantos pixels há de cada valor (0 a 255) acha os
+// percentuais sem ordenar milhões de pixels
+function byteStretch(rgb: Buffer, channel: number): Stretch {
+	const counts = new Array<number>(256).fill(0);
+	let total = 0;
+	for (let start = 0; start < rgb.length; start += 3) {
+		const value = rgb[start + channel]!;
+		if (value > 0 && !isNoData(rgb, start)) {
+			counts[value]!++;
+			total++;
+		}
+	}
+	const valueAt = (fraction: number) => {
+		const position = Math.floor(fraction * (total - 1));
+		let seen = 0;
+		return counts.findIndex((count) => (seen += count) > position);
+	};
+	const low = valueAt(LOW_PERCENTILE);
+	return { low, span: Math.max(1, valueAt(HIGH_PERCENTILE) - low) };
+}
+
+// A imagem pronta do INPE usa só um pedaço da escala de 0 a 255 e sai lavada. Estica cada cor como na fusão feita aqui,
+// alterando a própria imagem. Devolve false, sem mexer, quando há tão pouca variação que o resultado seriam cores falsas.
+export function stretchContrast(rgb: Buffer): boolean {
+	const stretches = [0, 1, 2].map((channel) => byteStretch(rgb, channel));
+	if (stretches.some((stretch) => stretch.span < MIN_COLOR_SPAN)) {
+		return false;
+	}
+	for (let start = 0; start < rgb.length; start += 3) {
+		if (isNoData(rgb, start)) {
+			continue;
+		}
+		for (let channel = 0; channel < 3; channel++) {
+			rgb[start + channel] = toByte(normalize(rgb[start + channel]!, stretches[channel]!));
+		}
+	}
+	return true;
+}
+
 export function fuseDetailInjection(input: FusionInput): FusionResult {
 	const { width, height, pan, red, green, blue } = input;
 	const total = width * height;

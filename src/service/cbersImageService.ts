@@ -37,6 +37,8 @@ const READ_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 1500;
 // Muda quando o método de fusão muda, para recortes fundidos antes não serem reaproveitados do cache
 const FUSION_CACHE_VERSION = 'fusao2';
+// Mesma ideia para a imagem pronta do INPE: recortes guardados antes do ajuste de contraste não são reaproveitados
+const READY_CACHE_VERSION = 'contraste1';
 // Cenas testadas até achar uma que cubra a moldura
 const MAX_ATTEMPTS = 6;
 const MAX_OPTIONS = 6;
@@ -55,6 +57,8 @@ export interface CbersImage {
 	widthPx: number;
 	heightPx: number;
 	bboxUtm: [number, number, number, number];
+	// Tão apagada que não mostra o lote: a escolha automática passa para a próxima
+	lowContrast?: boolean;
 	// Preenchidos na escolha automática quando há dúvida de nuvem sobre o lote e ninguém decidiu ainda
 	needsReview?: boolean;
 	lotCloudPct?: number;
@@ -185,7 +189,7 @@ export class CbersImageService {
 
 	private readWithCache(scene: CbersScene, request: CbersFrameRequest): Promise<CbersImage> {
 		const bbox = request.bboxUtm.map((value) => Math.round(value)).join('_');
-		const sceneKey = scene.l4Bands ? `${FUSION_CACHE_VERSION}_${scene.id}` : scene.id;
+		const sceneKey = `${scene.l4Bands ? FUSION_CACHE_VERSION : READY_CACHE_VERSION}_${scene.id}`;
 		const key = `cbers-cache/${sceneKey}_${request.utmSrid}_${bbox}_${request.widthPx}x${request.heightPx}.json`;
 		const running = this.inFlight.get(key);
 		if (running) {
@@ -209,10 +213,11 @@ export class CbersImageService {
 		const readStart = Date.now();
 		try {
 			const stored = await storageRepository.getPrivateObjectBytes(key);
-			const cached = JSON.parse(stored.buffer.toString('utf8')) as { validPct: number; cloudPct?: number; png: string };
+			const cached = JSON.parse(stored.buffer.toString('utf8')) as { validPct: number; cloudPct?: number; lowContrast?: boolean; png: string };
 			// Recortes guardados antes da estimativa de nuvem valem como sem nuvem
 			logger.info({ sceneId: scene.id, ms: Date.now() - readStart, cache: 'acerto' }, 'Recorte CBERS lido do cache.');
-			return { ...common, validPct: cached.validPct, cloudPct: cached.cloudPct ?? 0, png: Buffer.from(cached.png, 'base64') };
+			const lowContrast = cached.lowContrast ?? false;
+			return { ...common, validPct: cached.validPct, cloudPct: cached.cloudPct ?? 0, lowContrast, png: Buffer.from(cached.png, 'base64') };
 		} catch {
 			// ainda não está guardado
 		}
@@ -222,7 +227,9 @@ export class CbersImageService {
 		try {
 			await storageRepository.putPrivateObject({
 				key,
-				body: Buffer.from(JSON.stringify({ validPct: frame.validPct, cloudPct: frame.cloudPct, png: frame.png.toString('base64') })),
+				body: Buffer.from(
+					JSON.stringify({ validPct: frame.validPct, cloudPct: frame.cloudPct, lowContrast: frame.lowContrast, png: frame.png.toString('base64') }),
+				),
 				contentType: 'application/json',
 				metadata: { artifact: 'cbers-crop-cache' },
 			});
@@ -266,7 +273,7 @@ export class CbersImageService {
 				logger.warn({ err: error, sceneId: scene.id }, 'Imagem CBERS não pôde ser lida.');
 				continue;
 			}
-			if (image.validPct < MIN_VALID_PCT || image.cloudPct > MAX_CLOUD_PCT) {
+			if (image.validPct < MIN_VALID_PCT || image.cloudPct > MAX_CLOUD_PCT || image.lowContrast) {
 				continue;
 			}
 			if (!params.lotRings || approved.has(image.sceneId)) {

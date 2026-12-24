@@ -114,6 +114,33 @@ describe('serviço de cenas', () => {
 		expect(result.candidates.map((candidate) => candidate.itemIds[0])).toEqual(['d', 'c', 'b', 'a']);
 	});
 
+	const passes = (ids: string[]) =>
+		ids.map((id, i) => stacItem({ id, sclHref: `https://x/${id}.tif`, passDateUtc: `2024-07-${String(i + 1).padStart(2, '0')}`, mgrsTile: id, acquiredAt: `2024-07-${String(i + 1).padStart(2, '0')}T10:00:00Z` }));
+	const sceneId = ({ sclTiles }: { sclTiles: Array<{ href: string }> }) => sclTiles[0]!.href.slice('https://x/'.length, -'.tif'.length);
+
+	it('cena com fumaça vai para o fim, mesmo sem nuvem, e sai marcada', async () => {
+		searchItems.mockResolvedValue(passes(['fumaca', 'limpa']));
+		sclEvaluator.mockImplementation(async (params: { sclTiles: Array<{ href: string }> }) =>
+			sceneId(params) === 'fumaca' ? { aoiCloudPct: 0, aoiCoveragePct: 100, hazy: true } : { aoiCloudPct: 12, aoiCoveragePct: 100, hazy: false },
+		);
+
+		const result = await search();
+
+		expect(result.candidates.map((candidate) => [candidate.itemIds[0], candidate.hazy])).toEqual([['limpa', false], ['fumaca', true]]);
+	});
+
+	it('com fumaça em todas as primeiras, procura nas seguintes até achar uma sem', async () => {
+		searchItems.mockResolvedValue(passes(['a', 'b', 'c', 'd', 'e']));
+		sclEvaluator.mockImplementation(async (params: { sclTiles: Array<{ href: string }> }) => ({ aoiCloudPct: 0, aoiCoveragePct: 100, hazy: sceneId(params) !== 'c' }));
+
+		// limit 1: os lotes são de 2 cenas
+		const result = await search({ limit: 1 });
+
+		expect(result.candidates.map((candidate) => candidate.itemIds[0])).toEqual(['c']);
+		expect(result.evaluatedGroups).toBe(4);
+		expect(sclEvaluator).toHaveBeenCalledTimes(4);
+	});
+
 	it('limita a quantidade devolvida e marca cena de vários tiles como mosaico', async () => {
 		searchItems.mockResolvedValue([stacItem({ id: 'a', mgrsTile: 'T1' }), stacItem({ id: 'b', mgrsTile: 'T2', boaOffsetApplied: false })]);
 

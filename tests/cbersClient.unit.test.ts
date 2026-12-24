@@ -59,6 +59,28 @@ describe('recorte da imagem CBERS na moldura do mapa', () => {
 		expect((await pixel(frame.png, 180, 100))[1]).toBeGreaterThan(150);
 	});
 
+	it('dá contraste à imagem lavada; a medida de nuvem continua sobre os valores originais', async () => {
+		const faded = buildFakeGeoTiff({
+			originX: 812_000,
+			originY: 8_594_000,
+			pixelSizeM: 2,
+			width: 200,
+			height: 200,
+			epsg: 32720,
+			color: (column) => (column < 100 ? [130, 140, 185] : [160, 156, 200]),
+		});
+
+		const frame = await readCbersFrame(
+			scene,
+			{ utmSrid, bboxUtm: [812_000, 8_593_600, 812_400, 8_594_000], widthPx: 200, heightPx: 200 },
+			fakeCbersFetch({ image: faded }),
+		);
+
+		expect(frame).toMatchObject({ lowContrast: false, cloudPct: 0 });
+		expect(await pixel(frame.png, 20, 100)).toEqual([0, 0, 0]);
+		expect(await pixel(frame.png, 180, 100)).toEqual([255, 255, 255]);
+	});
+
 	it('pinta de cinza o que a cena não cobre e informa o percentual coberto', async () => {
 		const halfOutside = await readCbersFrame(
 			scene,

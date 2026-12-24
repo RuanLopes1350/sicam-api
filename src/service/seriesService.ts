@@ -100,13 +100,20 @@ export interface EpochSelectionDecision {
 }
 
 export function decideEpochCandidate(
-	candidate: { aoiCloudPct: number; aoiCoveragePct: number },
+	candidate: { aoiCloudPct: number; aoiCoveragePct: number; hazy?: boolean },
 	limits: { maxAoiCloudPct: number; minAoiCoveragePct: number },
 ): EpochSelectionDecision {
 	if (candidate.aoiCoveragePct < limits.minAoiCoveragePct) {
 		return {
 			status: 'unusable',
 			rejectionReason: `LOW_AOI_COVERAGE: melhor cena cobre ${candidate.aoiCoveragePct}% da AOI (mínimo ${limits.minAoiCoveragePct}%).`,
+		};
+	}
+	if (candidate.hazy) {
+		// As cenas com fumaça vêm no fim da lista: se a melhor tem, não sobrou nenhuma sem
+		return {
+			status: 'unusable',
+			rejectionReason: 'SMOKE_OR_HAZE: todas as cenas do período têm fumaça ou névoa sobre a área; o cálculo apontaria desmatamento que não existe.',
 		};
 	}
 	if (candidate.aoiCloudPct > limits.maxAoiCloudPct) {

@@ -4,7 +4,7 @@ import { fromCustomClient, type GeoTIFF, type GeoTIFFImage } from 'geotiff';
 import sharp from 'sharp';
 import { safeExternalFetch, type SafeFetchOptions } from '../helpers/antiSsrfHttp.js';
 import { DomainError } from '../helpers/domainError.js';
-import { estimateCloudPct, NO_DATA_RGB } from './cbersFusion.js';
+import { estimateCloudPct, NO_DATA_RGB, stretchContrast } from './cbersFusion.js';
 import { projectCoords } from './projRegistry.js';
 import { CBERS_RETRY_OPTIONS, LimitedGeoTiffClient } from './cbersHttp.js';
 
@@ -46,6 +46,8 @@ export interface CbersFrame {
 	validPct: number;
 	// Estimativa do percentual da moldura com cara de nuvem
 	cloudPct: number;
+	// Só na imagem pronta do INPE: tão apagada que não mostra o lote
+	lowContrast?: boolean;
 }
 
 export function cbersFetchOptions(extra?: SafeFetchOptions): SafeFetchOptions {
@@ -241,8 +243,11 @@ export async function readCbersFrame(
 		}
 	}
 
+	// A nuvem do quadro é medida nos valores originais, antes do contraste
+	const cloudPct = estimateCloudPct(output);
+	const lowContrast = !stretchContrast(output);
 	const png = await sharp(output, { raw: { width: request.widthPx, height: request.heightPx, channels: 3 } })
 		.png()
 		.toBuffer();
-	return { png, validPct: (validPixels / (request.widthPx * request.heightPx)) * 100, cloudPct: estimateCloudPct(output) };
+	return { png, validPct: (validPixels / (request.widthPx * request.heightPx)) * 100, cloudPct, lowContrast };
 }

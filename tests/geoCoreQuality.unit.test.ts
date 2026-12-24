@@ -32,7 +32,9 @@ const PIXELS = grid.pixelCount;
 function scene(sclValue: number | ((i: number) => number), tiles: CanonicalSceneBands['tileReports'] = [{ itemId: 'A', status: 'used' }]): CanonicalSceneBands {
 	const bands = new Float32Array(PIXELS).fill(0.1);
 	const scl = Uint8Array.from({ length: PIXELS }, (_, i) => (typeof sclValue === 'function' ? sclValue(i) : sclValue));
-	return { blue: bands, green: bands, red: bands, nir: bands, scl, radiometryAudit: [], tileReports: tiles };
+	// Azul escuro, como no ar limpo
+	const blue = new Float32Array(PIXELS).fill(0.03);
+	return { blue, green: bands, red: bands, nir: bands, scl, radiometryAudit: [], tileReports: tiles };
 }
 
 describe('qualidade dos dados da cena', () => {
@@ -105,6 +107,16 @@ describe('execução completa com dados degradados', () => {
 		expect(result.dataQuality.warnings).toEqual([expect.stringMatching(/^T0: cobertura de dados na AOI de 8\d(\.\d+)?%\.$/), 'T0: tile B ignorado (read_error).']);
 		expect(stages.some((detail) => detail.includes('ATENÇÃO - dados degradados'))).toBe(true);
 		expect(result.dataQuality.noDataPct).toBeGreaterThan(15);
+	});
+
+	it('cena com fumaça ganha aviso, mesmo com a SCL dizendo que está limpa', async () => {
+		mocks.readScene
+			.mockResolvedValueOnce(scene(4))
+			.mockResolvedValueOnce({ ...scene(4), blue: new Float32Array(PIXELS).fill(0.13) });
+
+		const result = await runGeoCoreAnalysisPipeline(params);
+
+		expect(result.dataQuality).toMatchObject({ degraded: true, warnings: [expect.stringMatching(/^T1: fumaça ou névoa/)] });
 	});
 
 	it('dados completos não geram aviso e a execução funciona sem acompanhamento de etapas', async () => {

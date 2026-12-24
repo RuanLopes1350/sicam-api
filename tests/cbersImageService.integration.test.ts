@@ -8,7 +8,13 @@ import { buildHighResImages, type HighResDependencies, type HighResInput, prefet
 import { projectCoords } from '../src/utils/geo/projRegistry.js';
 import { buildFakeGeoTiff, FAKE_TCI_HREF, fakeCbersFetch } from './helpers/fakeCbers.js';
 
-// Cena fictícia de 400 m x 400 m, toda verde
+// Pixels espalhados com cada cor no extremo dão à cena a escala inteira em qualquer recorte: o contraste não a apaga,
+// e o verde continua verde. Nenhum deles conta como nuvem, porque são muito coloridos
+type Rgb = [number, number, number];
+const EXTREMES: Rgb[] = [[255, 200, 10], [10, 200, 255], [10, 1, 10]];
+const textured = (column: number, row: number, color: Rgb): Rgb => EXTREMES[(column + 3 * row) % 7] ?? color;
+
+// Cena fictícia de 400 m x 400 m, verde
 const image = buildFakeGeoTiff({
 	originX: 812_000,
 	originY: 8_594_000,
@@ -16,7 +22,7 @@ const image = buildFakeGeoTiff({
 	width: 200,
 	height: 200,
 	epsg: 32720,
-	color: () => [10, 200, 10],
+	color: (column, row) => textured(column, row, [10, 200, 10]),
 });
 
 const utmSrid = 31980;
@@ -78,6 +84,21 @@ describe('escolha da imagem CBERS', () => {
 		expect(fetch.requests.filter((url) => url.endsWith('.tif'))).toHaveLength(reads);
 	});
 
+	it('pula a cena apagada demais, que só aparece nas miniaturas e na escolha do analista', async () => {
+		const faded = buildFakeGeoTiff({ originX: 812_000, originY: 8_594_000, pixelSizeM: 2, width: 200, height: 200, epsg: 32720, color: (column) => [130 + (column % 3), 140, 190] });
+		const found = [
+			{ ...feature('apagada', '2024-07-01'), assets: { tci: { href: 'https://data.inpe.br/bdc/data/teste/apagada.tif' } } },
+			feature('boa', '2024-07-20'),
+		];
+		const cbers = service(fakeCbersFetch({ features: found, image, imagesByUrl: { 'https://data.inpe.br/bdc/data/teste/apagada.tif': faded } }));
+
+		expect((await cbers.findImage({ choice: 'auto', request, targetDate: '2024-07-01' }))!.sceneId).toBe(`boa-${run}`);
+		// Lida do cache, continua marcada como apagada
+		expect((await cbers.findImage({ choice: 'auto', request, targetDate: '2024-07-01' }))!.sceneId).toBe(`boa-${run}`);
+		expect((await cbers.listOptions({ request, targetDate: '2024-07-01' })).map((option) => option.lowContrast)).toEqual([true, false]);
+		expect((await cbers.findImage({ choice: `apagada-${run}`, request, targetDate: '2024-07-01' }))!.sceneId).toBe(`apagada-${run}`);
+	});
+
 	it('respeita a cena escolhida pelo analista', async () => {
 		const chosen = await service().findImage({ choice: `janeiro-${run}`, request, targetDate: '2024-07-01' });
 		expect(chosen!.acquiredAt).toBe('2024-01-10');
@@ -125,7 +146,9 @@ describe('nuvem sobre o lote na escolha da cena', () => {
 			width: 200,
 			height: 200,
 			epsg: 32720,
-			color: (column, row) => (column >= 50 && column < 50 + cloudColumns && row >= 100 && row < 150 ? [235, 235, 238] : [10, 200, 10]),
+			// A nuvem cobre tudo onde passa; fora dela, verde com textura
+			color: (column, row) =>
+				column >= 50 && column < 50 + cloudColumns && row >= 100 && row < 150 ? [235, 235, 238] : textured(column, row, [10, 200, 10]),
 		});
 
 	// Cada cena tem a sua data e a sua quantidade de nuvem sobre o lote, em colunas
