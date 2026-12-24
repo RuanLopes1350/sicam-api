@@ -35,7 +35,9 @@ async function openBand(href: string, request: CbersFrameRequest, safeFetchOptio
 	const client = new LimitedGeoTiffClient(href, cbersFetchOptions({ ...CBERS_RETRY_OPTIONS, ...safeFetchOptions }));
 	const tiff = await fromCustomClient(client, { maxRanges: 0, allowFullFile: false });
 	const targetPixelM = (request.bboxUtm[2] - request.bboxUtm[0]) / request.widthPx;
-	return openBestLevel(tiff, targetPixelM);
+	const geo = await openBestLevel(tiff, targetPixelM);
+	client.mergeReads = !geo.image.isTiled;
+	return geo;
 }
 
 // Janela do arquivo que contém a moldura, com a margem pedida; null quando a moldura está fora da cena
@@ -122,8 +124,10 @@ function sampleGrids(
 				const inside = panColumn >= 0 && panColumn < windows.pan.width && panRow >= 0 && panRow < windows.pan.height;
 				grids.pan[index] = inside ? Number(windows.pan.data[panRow * windows.pan.width + panColumn]) : 0;
 			} else {
-				// Sem a pancromática, a própria intensidade das cores faz o papel dela (só ajusta o contraste)
-				grids.pan[index] = (grids.red[index]! + grids.green[index]! + grids.blue[index]!) / 3;
+				// Sem a pancromática, a própria intensidade das cores faz o papel dela (só ajusta o contraste). Fora do
+				// arquivo não há imagem: a leitura das cores repete a borda ali, então o pixel fica sem dado
+				const inside = column >= 0 && column < panGeo.image.getWidth() && row >= 0 && row < panGeo.image.getHeight();
+				grids.pan[index] = inside ? (grids.red[index]! + grids.green[index]! + grids.blue[index]!) / 3 : 0;
 			}
 		}
 	}
@@ -142,12 +146,13 @@ function toFrame(request: CbersFrameRequest, grids: OutputGrids): Promise<CbersF
 		}));
 }
 
-// Fusão da cena na moldura pedida. Primeiro lê só as cores (rápido) e mede a nuvem; se a cena estiver
-// nublada, devolve a imagem só com as cores, sem baixar a pancromática (cloudPct alto faz o chamador descartá-la).
+// Fusão da cena na moldura pedida. Primeiro lê só as cores (rápido) e mede a nuvem e a cobertura; se a cena estiver
+// nublada, ou não cobrir o mínimo pedido em `minValidPct`, devolve a imagem só com as cores, sem baixar a pancromática
+// (o chamador descarta essa cena de qualquer jeito). A pancromática só pode tirar pixels válidos, nunca acrescentar.
 export async function readCbersL4Frame(
 	scene: Pick<CbersScene, 'l4Bands'>,
 	request: CbersFrameRequest,
-	options: { maxCloudPct?: number; safeFetchOptions?: SafeFetchOptions } = {},
+	options: { maxCloudPct?: number; minValidPct?: number; safeFetchOptions?: SafeFetchOptions } = {},
 ): Promise<CbersFrame> {
 	const bands = scene.l4Bands;
 	if (!bands) {
@@ -178,6 +183,9 @@ export async function readCbersL4Frame(
 	const colorOnly = await toFrame(request, sampleGrids(request, pan, red, { pan: null, red: redWindow, green: greenWindow, blue: blueWindow }));
 	if (colorOnly.cloudPct > (options.maxCloudPct ?? DEFAULT_MAX_CLOUD_PCT)) {
 		return colorOnly;
+	}
+	if (colorOnly.validPct < (options.minValidPct ?? 0)) {
+		return { ...colorOnly, colorOnly: true };
 	}
 
 	const panWindow = await readWindow(pan, panWindowBounds);

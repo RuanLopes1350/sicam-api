@@ -59,6 +59,8 @@ export interface CbersImage {
 	bboxUtm: [number, number, number, number];
 	// Tão apagada que não mostra o lote: a escolha automática passa para a próxima
 	lowContrast?: boolean;
+	// Veio sem a pancromática porque não cobre a moldura
+	colorOnly?: boolean;
 	// Preenchidos na escolha automática quando há dúvida de nuvem sobre o lote e ninguém decidiu ainda
 	needsReview?: boolean;
 	lotCloudPct?: number;
@@ -177,9 +179,9 @@ export class CbersImageService {
 	}
 
 	// Cenas da coleção L4 precisam de fusão; as demais já vêm coloridas
-	private readFrame(scene: CbersScene, request: CbersFrameRequest): Promise<CbersFrame> {
+	private readFrame(scene: CbersScene, request: CbersFrameRequest, minValidPct: number): Promise<CbersFrame> {
 		return scene.l4Bands
-			? readCbersL4Frame(scene, request, { maxCloudPct: MAX_CLOUD_PCT, safeFetchOptions: this.testFetchOptions })
+			? readCbersL4Frame(scene, request, { maxCloudPct: MAX_CLOUD_PCT, minValidPct, safeFetchOptions: this.testFetchOptions })
 			: readCbersFrame(scene, request, this.testFetchOptions);
 	}
 
@@ -187,20 +189,22 @@ export class CbersImageService {
 	// (aquecimento) ainda está baixando, os dois esperam o mesmo download em vez de gastarem as conexões do INPE duas vezes.
 	private readonly inFlight = new Map<string, Promise<CbersImage>>();
 
-	private readWithCache(scene: CbersScene, request: CbersFrameRequest): Promise<CbersImage> {
+	// `minValidPct` acima de zero avisa que uma cena que não cubra isso vai ser descartada: ela pode vir incompleta
+	private readWithCache(scene: CbersScene, request: CbersFrameRequest, minValidPct = 0): Promise<CbersImage> {
 		const bbox = request.bboxUtm.map((value) => Math.round(value)).join('_');
 		const sceneKey = `${scene.l4Bands ? FUSION_CACHE_VERSION : READY_CACHE_VERSION}_${scene.id}`;
 		const key = `cbers-cache/${sceneKey}_${request.utmSrid}_${bbox}_${request.widthPx}x${request.heightPx}.json`;
 		const running = this.inFlight.get(key);
 		if (running) {
-			return running;
+			// Quem precisa da imagem inteira não aceita a incompleta que outra leitura buscou
+			return running.then((image) => (image.colorOnly && !minValidPct ? this.readWithCache(scene, request) : image));
 		}
-		const started = this.loadFrameCached(scene, request, key).finally(() => this.inFlight.delete(key));
+		const started = this.loadFrameCached(scene, request, key, minValidPct).finally(() => this.inFlight.delete(key));
 		this.inFlight.set(key, started);
 		return started;
 	}
 
-	private async loadFrameCached(scene: CbersScene, request: CbersFrameRequest, key: string): Promise<CbersImage> {
+	private async loadFrameCached(scene: CbersScene, request: CbersFrameRequest, key: string, minValidPct: number): Promise<CbersImage> {
 		const common = {
 			sceneId: scene.id,
 			acquiredAt: scene.acquiredAt,
@@ -213,22 +217,25 @@ export class CbersImageService {
 		const readStart = Date.now();
 		try {
 			const stored = await storageRepository.getPrivateObjectBytes(key);
-			const cached = JSON.parse(stored.buffer.toString('utf8')) as { validPct: number; cloudPct?: number; lowContrast?: boolean; png: string };
-			// Recortes guardados antes da estimativa de nuvem valem como sem nuvem
-			logger.info({ sceneId: scene.id, ms: Date.now() - readStart, cache: 'acerto' }, 'Recorte CBERS lido do cache.');
-			const lowContrast = cached.lowContrast ?? false;
-			return { ...common, validPct: cached.validPct, cloudPct: cached.cloudPct ?? 0, lowContrast, png: Buffer.from(cached.png, 'base64') };
+			const cached = JSON.parse(stored.buffer.toString('utf8')) as Omit<CbersFrame, 'png'> & { png: string };
+			// Imagem guardada sem a pancromática só serve para quem vai descartá-la pela cobertura
+			if (!cached.colorOnly || minValidPct) {
+				// Recortes guardados antes da estimativa de nuvem valem como sem nuvem
+				logger.info({ sceneId: scene.id, ms: Date.now() - readStart, cache: 'acerto' }, 'Recorte CBERS lido do cache.');
+				const { validPct, cloudPct = 0, lowContrast = false, colorOnly } = cached;
+				return { ...common, validPct, cloudPct, lowContrast, colorOnly, png: Buffer.from(cached.png, 'base64') };
+			}
 		} catch {
 			// ainda não está guardado
 		}
 
-		const frame = await this.readFrame(scene, request);
+		const frame = await this.readFrame(scene, request, minValidPct);
 		logger.info({ sceneId: scene.id, ms: Date.now() - readStart, cache: 'erro', fusionada: Boolean(scene.l4Bands) }, 'Recorte CBERS baixado do INPE.');
 		try {
 			await storageRepository.putPrivateObject({
 				key,
 				body: Buffer.from(
-					JSON.stringify({ validPct: frame.validPct, cloudPct: frame.cloudPct, lowContrast: frame.lowContrast, png: frame.png.toString('base64') }),
+					JSON.stringify({ ...frame, png: frame.png.toString('base64') }),
 				),
 				contentType: 'application/json',
 				metadata: { artifact: 'cbers-crop-cache' },
@@ -267,7 +274,7 @@ export class CbersImageService {
 		for (const scene of scenes.filter((item) => !rejected.has(item.id)).slice(0, MAX_ATTEMPTS)) {
 			let image: CbersImage;
 			try {
-				image = await this.withRetries(() => this.readWithCache(scene, params.request));
+				image = await this.withRetries(() => this.readWithCache(scene, params.request, MIN_VALID_PCT));
 			} catch (error) {
 				failures++;
 				logger.warn({ err: error, sceneId: scene.id }, 'Imagem CBERS não pôde ser lida.');

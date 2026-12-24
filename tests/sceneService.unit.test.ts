@@ -1,7 +1,7 @@
 import { importPKCS8, SignJWT } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from '../src/config/env.js';
-import { groupItemsIntoPassCandidates, SceneService, signScenePreviewToken, verifyScenePreviewToken } from '../src/service/sceneService.js';
+import { evaluateSceneOverAoi, groupItemsIntoPassCandidates, SceneService, signScenePreviewToken, verifyScenePreviewToken } from '../src/service/sceneService.js';
 
 // Banco, catálogo STAC, leitura das imagens e desenho da prévia são de mentira
 const mocks = vi.hoisted(() => ({ cases: { findSpatialEnvelopeById: vi.fn() }, render: vi.fn() }));
@@ -60,6 +60,16 @@ describe('agrupamento das cenas por passagem', () => {
 		expect(groups[0]!.tiles.map((tile) => tile.id)).toEqual(['other-tile', 'tie-b']);
 		expect(groups[1]!.tiles.map((tile) => tile.id)).toEqual(['older-first']);
 		expect(groupItemsIntoPassCandidates([])).toEqual([]);
+	});
+});
+
+describe('leitura de nuvem e fumaça', () => {
+	it('quando a fumaça fica para depois, a resposta vem sem ela', async () => {
+		const aoiGeoJson = { type: 'Polygon', coordinates: [[[-61.06, -11.45], [-61.05, -11.45], [-61.05, -11.44], [-61.06, -11.45]]] };
+
+		const metrics = await evaluateSceneOverAoi({ aoiGeoJson: aoiGeoJson as never, utmSrid: 31980, sclTiles: [], skipHaze: true });
+
+		expect(metrics).toEqual({ aoiCloudPct: 100, aoiCoveragePct: 0, hazy: null });
 	});
 });
 
@@ -127,6 +137,50 @@ describe('serviço de cenas', () => {
 		const result = await search();
 
 		expect(result.candidates.map((candidate) => [candidate.itemIds[0], candidate.hazy])).toEqual([['limpa', false], ['fumaca', true]]);
+	});
+
+	// Leitura de nuvem que deixa a fumaça para depois, como a de verdade quando se pede `skipHaze`
+	const deferredHaze = (cloud: Record<string, number>) =>
+		sclEvaluator.mockImplementation(async (params: { sclTiles: Array<{ href: string }>; skipHaze?: boolean }) => ({
+			aoiCloudPct: cloud[sceneId(params)]!,
+			aoiCoveragePct: 100,
+			hazy: params.skipHaze ? null : false,
+		}));
+	const hazeOf = (answers: Record<string, boolean | Error>) =>
+		vi.fn(async ({ items }: { items: Array<{ id: string }> }) => {
+			const answer = answers[items[0]!.id]!;
+			if (answer instanceof Error) throw answer;
+			return answer;
+		});
+
+	it('quando só a melhor interessa, mede a fumaça das mais limpas e para ao achar uma que sirva', async () => {
+		const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+		searchItems.mockResolvedValue(passes(ids));
+		deferredHaze({ a: 0, b: 1, c: 2, d: 3, e: 4, f: 5 });
+		const hazeChecker = hazeOf({ a: true, b: false, c: false, d: false, e: true, f: true });
+		service.setAdaptersForTesting({ hazeChecker: hazeChecker as never });
+
+		const result = await search({ limit: 6, onlyNeedBest: {} });
+
+		expect(result.candidates[0]!.itemIds[0]).toBe('b');
+		expect(result.candidates.at(-1)).toMatchObject({ itemIds: ['a'], hazy: true });
+		// Um grupo de quatro resolveu: "e" e "f" nem foram medidas
+		expect(hazeChecker).toHaveBeenCalledTimes(4);
+	});
+
+	it('com as primeiras datas excluídas ou ilegíveis, segue medindo até achar outra', async () => {
+		const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+		searchItems.mockResolvedValue(passes(ids));
+		deferredHaze({ a: 0, b: 1, c: 2, d: 3, e: 4, f: 5 });
+		const hazeChecker = hazeOf({ a: false, b: new Error('sem banda azul'), c: true, d: true, e: false, f: false });
+		service.setAdaptersForTesting({ hazeChecker: hazeChecker as never });
+
+		const result = await search({ limit: 6, onlyNeedBest: { excludeDates: new Set(['2024-07-01']) } });
+
+		const usable = result.candidates.find((candidate) => candidate.itemIds[0] !== 'a' && !candidate.hazy);
+		expect(usable!.itemIds[0]).toBe('e');
+		expect(result.candidates.map((candidate) => candidate.itemIds[0])).not.toContain('b');
+		expect(hazeChecker).toHaveBeenCalledTimes(6);
 	});
 
 	it('com fumaça em todas as primeiras, procura nas seguintes até achar uma sem', async () => {

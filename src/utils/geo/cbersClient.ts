@@ -48,6 +48,8 @@ export interface CbersFrame {
 	cloudPct: number;
 	// Só na imagem pronta do INPE: tão apagada que não mostra o lote
 	lowContrast?: boolean;
+	// Cena L4 que não cobre a moldura: veio só com as cores de 8 m, sem a pancromática
+	colorOnly?: boolean;
 }
 
 export function cbersFetchOptions(extra?: SafeFetchOptions): SafeFetchOptions {
@@ -188,6 +190,7 @@ export async function readCbersFrame(
 	const tiff = await fromCustomClient(client, { maxRanges: 0, allowFullFile: false });
 	const targetPixelM = (request.bboxUtm[2] - request.bboxUtm[0]) / request.widthPx;
 	const geo = await openBestLevel(tiff, targetPixelM);
+	client.mergeReads = !geo.image.isTiled;
 
 	const corners = frameCornersInImage(request, geo);
 	const columns = corners.map(([column]) => column);

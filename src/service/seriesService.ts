@@ -327,6 +327,7 @@ export class SeriesService {
 				providers: series.providers,
 				maxGlobalCloudPct: Number(series.maxGlobalCloudPct),
 				limit: EPOCH_CANDIDATE_LIMIT,
+				onlyNeedBest: { excludeDates },
 			});
 
 			if (!result.anyProviderSucceeded) {

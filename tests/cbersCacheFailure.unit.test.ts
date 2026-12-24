@@ -5,6 +5,7 @@ import { buildCbersFrameRequest, CbersImageService } from '../src/service/cbersI
 const mocks = vi.hoisted(() => ({
 	search: vi.fn(),
 	read: vi.fn(),
+	readL4: vi.fn(),
 	storage: { getPrivateObjectBytes: vi.fn(), putPrivateObject: vi.fn() },
 }));
 vi.mock('../src/utils/geo/cbersClient.js', async (importOriginal) => ({
@@ -12,6 +13,7 @@ vi.mock('../src/utils/geo/cbersClient.js', async (importOriginal) => ({
 	searchCbersScenes: mocks.search,
 	readCbersFrame: mocks.read,
 }));
+vi.mock('../src/utils/geo/cbersL4Client.js', () => ({ readCbersL4Frame: mocks.readL4 }));
 vi.mock('../src/repository/storageRepository.js', () => ({ storageRepository: mocks.storage }));
 
 describe('cache do recorte CBERS', () => {
@@ -51,5 +53,44 @@ describe('cache do recorte CBERS', () => {
 
 		other.setFetchForTesting(null);
 		expect(other.isEnabled()).toBe(false);
+	});
+
+	describe('cena L4 que não cobre a moldura', () => {
+		const bands = { pan: 'p', red: 'r', green: 'g', blue: 'b' };
+		const partial = { png: Buffer.from('cores'), validPct: 40, cloudPct: 0, colorOnly: true };
+		const whole = { png: Buffer.from('fundida'), validPct: 40, cloudPct: 0 };
+		const auto = () => service.findImage({ choice: 'auto', request, targetDate: '2021-07-01' });
+		const thumbnails = () => service.listOptions({ request, targetDate: '2021-07-01' });
+
+		beforeEach(() => {
+			mocks.search.mockImplementation(async ({ collection }) =>
+				collection === 'CB4A-WPM-L4-DN-1' ? [{ id: 'l4-1', acquiredAt: '2021-07-10', imageHref: 'p', l4Bands: bands }] : [],
+			);
+			mocks.readL4.mockImplementation(async (_scene, _request, options) => (options.minValidPct ? partial : whole));
+			mocks.storage.putPrivateObject.mockResolvedValue(undefined);
+		});
+
+		it('a escolha automática descarta sem baixar a cena inteira; a miniatura busca a inteira', async () => {
+			expect(await auto()).toBeNull();
+			const saved = JSON.parse(mocks.storage.putPrivateObject.mock.calls[0]![0].body.toString('utf8'));
+			expect(saved.colorOnly).toBe(true);
+
+			// Com a incompleta já guardada: a escolha automática a aproveita e a miniatura não
+			mocks.storage.getPrivateObjectBytes.mockResolvedValue({ buffer: Buffer.from(JSON.stringify(saved)) });
+			mocks.readL4.mockClear();
+			expect(await auto()).toBeNull();
+			expect(mocks.readL4).not.toHaveBeenCalled();
+
+			const [option] = await thumbnails();
+			expect(option!.png.toString()).toBe('fundida');
+			expect(mocks.readL4).toHaveBeenCalledTimes(1);
+		});
+
+		it('miniatura pedida enquanto a escolha automática lê espera e então busca a inteira', async () => {
+			const [chosen, options] = await Promise.all([auto(), thumbnails()]);
+
+			expect(chosen).toBeNull();
+			expect(options.map((image) => image.png.toString())).toEqual(['fundida']);
+		});
 	});
 });

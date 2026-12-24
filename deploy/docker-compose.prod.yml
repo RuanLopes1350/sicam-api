@@ -50,6 +50,8 @@ x-limites-da-analise: &limites
   MAX_AOI_VERTICES: ${MAX_AOI_VERTICES:-500}
   MAX_ACTIVE_RUNS_PER_USER: ${MAX_ACTIVE_RUNS_PER_USER:-2}
   GEO_MAX_PIXELS_GUARD: ${GEO_MAX_PIXELS_GUARD:-8000000}
+  # Memória (MB) para reaproveitar pedaços de imagens já baixados; 0 desliga
+  SCENE_CACHE_MB: ${SCENE_CACHE_MB:-96}
   ENFORCE_IMPORTED_UF_COVERAGE: "true"
 
 # Etiquetas do Traefik: o domínio vem do .env.prod. O resolvedor de certificado e a entrada seguem o Traefik do servidor.

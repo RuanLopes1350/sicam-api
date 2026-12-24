@@ -21,6 +21,7 @@ Conferido em 19/12/2026, só leitura: Ubuntu em arm64 (Neoverse-N1), 2 vCPU, 16 
 | Pacote da série depois do aquecimento do cache | 81 s para 6 anos (imagens de 2 m em 2,7 s) |
 | Tudo parado, sem uso | cerca de 1,3 GB somados |
 | Imagens Docker | cerca de 6 GB (a do worker tem 3 GB por causa do Chromium) |
+| Lote de ~288 ha, série 2017 a 2026, cache frio (23/12/2026) | análise 77 s, pacote 346 s; com as imagens já guardadas, 27 s |
 
 Na VPS, com 1,5 CPU para o worker, espere o pacote levar mais tempo que isso.
 
@@ -88,7 +89,7 @@ O script mostra os dois comandos no final: `scp` do arquivo para `/home/ubuntu/d
 ## O que esperar na primeira vez
 
 - **ARM real:** o worker e o Chromium em ARM só foram verificados por emulação. A primeira subida na VPS é o teste real; se a carta falhar, os registros do worker dizem o motivo.
-- **Aquecimento do cache:** assim que a análise de uma série termina, o worker baixa as imagens de 2 m do INPE em segundo plano, enquanto a pessoa revisa as marcações. O INPE limita a 3 conexões e cerca de 700 KB/s, então isso leva de 7 a 13 minutos para 6 anos, mas o pacote pedido depois sai em cerca de 1,5 minuto. Quem pedir o pacote antes de o aquecimento terminar espera só o que faltar (os dois dividem o mesmo download). Só um aquecimento roda por vez; ele só vale para o foco no lote, o padrão.
+- **Aquecimento do cache:** assim que a análise de uma série termina, o worker baixa as imagens de 2 m do INPE em segundo plano, enquanto a pessoa revisa as marcações. O INPE limita a 3 conexões e cerca de 700 KB/s; os anos de 2020 a 2022 são os pesados, cerca de 2 minutos cada (medido em 23/12/2026). Com as imagens guardadas, o pacote pedido depois sai em menos de 2 minutos. Quem pedir o pacote antes de o aquecimento terminar espera só o que faltar (os dois dividem o mesmo download). Só um aquecimento roda por vez; ele só vale para o foco no lote, o padrão.
 - **Primeira série de uma área nova, sem revisão antes do pacote:** continua levando alguns minutos pelo mesmo motivo.
 - **Limite de séries por IP:** a criação de série aceita 5 por hora por endereço. Atrás de proxy da Cloudflare, vários testadores podem aparecer como o mesmo endereço e dividir esse limite.
 - **Disco:** esse cache cresce com o uso (centenas de MB por dezenas de áreas). Acompanhe com `docker system df`.

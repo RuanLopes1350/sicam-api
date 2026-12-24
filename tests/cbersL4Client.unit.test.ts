@@ -131,6 +131,21 @@ describe('leitura e fusão da cena L4', () => {
 		expect(await pixel(result.png, 5, 50)).toEqual([241, 245, 249]);
 	});
 
+	it('cena que não cobre o mínimo pedido vem só com as cores; sem o mínimo, a fusão é feita', async () => {
+		const images = { [bands.pan]: panBand(), ...forestColors };
+		const half = { ...frame, bboxUtm: [811_800, 8_593_600, 812_200, 8_594_000] as [number, number, number, number], widthPx: 100, heightPx: 100 };
+
+		const skipped = await readCbersL4Frame(scene, half, { minValidPct: 99, safeFetchOptions: fakeCbersFetch({ imagesByUrl: images }) });
+		const full = await readCbersL4Frame(scene, half, { safeFetchOptions: fakeCbersFetch({ imagesByUrl: images }) });
+
+		expect(skipped.colorOnly).toBe(true);
+		expect(full.colorOnly).toBeUndefined();
+		// Só as cores bastam para saber a cobertura: a pancromática nunca aumenta o número de pixels válidos
+		expect(skipped.validPct).toBeCloseTo(full.validPct, 0);
+		// Fora da cena fica cinza também quando só as cores foram lidas
+		expect(await pixel(skipped.png, 5, 50)).toEqual([241, 245, 249]);
+	});
+
 	it('moldura fora da cena devolve tudo cinza e zero de cobertura', async () => {
 		const fetch = fakeCbersFetch({ imagesByUrl: { [bands.pan]: panBand(), ...forestColors } });
 		const outside = { ...frame, bboxUtm: [700_000, 8_500_000, 700_400, 8_500_400] as [number, number, number, number], widthPx: 64, heightPx: 64 };

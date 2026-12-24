@@ -172,12 +172,30 @@ export type SclEvaluatorFn = (params: {
 	sclTiles: ReadonlyArray<SclTileInput>;
 	// Itens da passagem: a medida de fumaça lê a banda azul deles
 	items?: ReadonlyArray<NormalizedStacItem>;
-}) => Promise<{ aoiCloudPct: number; aoiCoveragePct: number; hazy?: boolean }>;
+	// Não medir a fumaça agora: a resposta vem com `hazy: null`, e quem chamou mede depois, se precisar
+	skipHaze?: boolean;
+}) => Promise<{ aoiCloudPct: number; aoiCoveragePct: number; hazy?: boolean | null }>;
+
+export type HazeCheckerFn = typeof isAoiHazy;
+
+// Da mais limpa dentro da AOI para a mais nublada; empate pela cobertura e depois pela mais recente
+function byCleanliness(a: SceneCandidate, b: SceneCandidate): number {
+	if (a.aoiCloudPct !== b.aoiCloudPct) {
+		return a.aoiCloudPct - b.aoiCloudPct;
+	}
+	if (a.aoiCoveragePct !== b.aoiCoveragePct) {
+		return b.aoiCoveragePct - a.aoiCoveragePct;
+	}
+	return b.acquiredAt.localeCompare(a.acquiredAt);
+}
 
 // Nuvem e cobertura pela SCL; fumaça pela banda azul, porque a SCL não a enxerga.
 // Uma leitura depois da outra, para não dobrar os pedidos simultâneos ao catálogo.
 export async function evaluateSceneOverAoi(params: Parameters<SclEvaluatorFn>[0]) {
 	const metrics = await computeAoiSclMetrics(params);
+	if (params.skipHaze) {
+		return { ...metrics, hazy: null };
+	}
 	const hazy = await isAoiHazy({ aoiGeoJson: params.aoiGeoJson, utmSrid: params.utmSrid, items: params.items! });
 	return { ...metrics, hazy };
 }
@@ -248,15 +266,18 @@ export function groupItemsIntoPassCandidates(items: ReadonlyArray<NormalizedStac
 export class SceneService {
 	private catalogAdapter: StacCatalogAdapter;
 	private sclEvaluator: SclEvaluatorFn;
+	private hazeChecker: HazeCheckerFn;
 	private readonly circuitBreaker: StacCircuitBreaker;
 
 	constructor(deps?: {
 		catalogAdapter?: StacCatalogAdapter;
 		sclEvaluator?: SclEvaluatorFn;
+		hazeChecker?: HazeCheckerFn;
 		circuitBreaker?: StacCircuitBreaker;
 	}) {
 		this.catalogAdapter = deps?.catalogAdapter ?? new HttpStacCatalogAdapter();
 		this.sclEvaluator = deps?.sclEvaluator ?? evaluateSceneOverAoi;
+		this.hazeChecker = deps?.hazeChecker ?? isAoiHazy;
 		this.circuitBreaker = deps?.circuitBreaker ?? new StacCircuitBreaker();
 	}
 
@@ -264,10 +285,12 @@ export class SceneService {
 	setAdaptersForTesting(deps: {
 		catalogAdapter?: StacCatalogAdapter;
 		sclEvaluator?: SclEvaluatorFn;
+		hazeChecker?: HazeCheckerFn;
 		resetBreaker?: boolean;
 	}): void {
 		if (deps.catalogAdapter) this.catalogAdapter = deps.catalogAdapter;
 		if (deps.sclEvaluator) this.sclEvaluator = deps.sclEvaluator;
+		if (deps.hazeChecker) this.hazeChecker = deps.hazeChecker;
 		if (deps.resetBreaker) this.circuitBreaker.reset();
 	}
 
@@ -343,6 +366,8 @@ export class SceneService {
 		providers: readonly StacProvider[];
 		maxGlobalCloudPct: number;
 		limit: number;
+		// Só interessa a melhor cena (fora das datas excluídas): a fumaça é medida só até achá-la
+		onlyNeedBest?: { excludeDates?: ReadonlySet<string> };
 	}): Promise<{
 		candidates: SceneCandidate[];
 		providerWarnings: ProviderWarning[];
@@ -386,6 +411,8 @@ export class SceneService {
 		// Limita a leitura das imagens aos candidatos pré-filtrados mais promissores
 		const grouped = groupItemsIntoPassCandidates(rawItems);
 		const batchSize = limit * 2;
+		// Cenas cuja fumaça ainda não foi medida, com os blocos de onde medir
+		const unchecked = new Map<SceneCandidate, NormalizedStacItem[]>();
 
 		const evaluateGroup = async (group: (typeof grouped)[number]): Promise<SceneCandidate | null> => {
 			try {
@@ -400,6 +427,7 @@ export class SceneService {
 					utmSrid: envelope.utmSrid,
 					sclTiles,
 					items: group.tiles,
+					skipHaze: Boolean(params.onlyNeedBest),
 				});
 
 				if (metrics.aoiCoveragePct <= 0) {
@@ -421,7 +449,7 @@ export class SceneService {
 					itemIds: group.tiles.map((t) => t.id),
 				});
 
-				return {
+				const candidate = {
 					candidateKey: group.candidateKey,
 					provider: group.provider,
 					collection: group.collection,
@@ -436,6 +464,10 @@ export class SceneService {
 					boaOffsetApplied: group.tiles.some((t) => t.boaOffsetApplied),
 					previewUrl: `/api/v1/cases/${caseId}/scenes/preview?token=${encodeURIComponent(previewToken)}`,
 				};
+				if (metrics.hazy === null) {
+					unchecked.set(candidate, group.tiles);
+				}
+				return candidate;
 			} catch {
 				// Se a leitura HTTP Range de uma cena específica falhar, descarta apenas aquela cena candidata
 				return null;
@@ -450,21 +482,13 @@ export class SceneService {
 			evaluatedGroups += batch.length;
 			const evaluated = await mapWithConcurrency(batch, SCL_EVAL_CONCURRENCY, evaluateGroup);
 			validCandidates.push(...evaluated.filter((c): c is SceneCandidate => c !== null));
+			if (params.onlyNeedBest) {
+				await this.checkHazeUntilUsable(validCandidates, unchecked, envelope, params.onlyNeedBest.excludeDates);
+			}
 		} while (evaluatedGroups < grouped.length && validCandidates.length > 0 && validCandidates.every((c) => c.hazy));
 
 		// RF-12: Ordena da cena mais limpa dentro da AOI para a mais nublada; as com fumaça vão para o fim
-		validCandidates.sort((a, b) => {
-			if (a.hazy !== b.hazy) {
-				return Number(a.hazy) - Number(b.hazy);
-			}
-			if (a.aoiCloudPct !== b.aoiCloudPct) {
-				return a.aoiCloudPct - b.aoiCloudPct;
-			}
-			if (a.aoiCoveragePct !== b.aoiCoveragePct) {
-				return b.aoiCoveragePct - a.aoiCoveragePct;
-			}
-			return b.acquiredAt.localeCompare(a.acquiredAt);
-		});
+		validCandidates.sort((a, b) => Number(a.hazy) - Number(b.hazy) || byCleanliness(a, b));
 
 		return {
 			candidates: validCandidates.slice(0, limit),
@@ -472,6 +496,39 @@ export class SceneService {
 			anyProviderSucceeded,
 			evaluatedGroups,
 		};
+	}
+
+	// Mede a fumaça da cena mais limpa para a mais nublada, algumas de cada vez, e para quando aparece uma sem fumaça
+	// que possa ser usada: as seguintes não mudam a escolha, e cada medida é mais uma leitura no catálogo
+	private async checkHazeUntilUsable(
+		candidates: SceneCandidate[],
+		unchecked: Map<SceneCandidate, NormalizedStacItem[]>,
+		envelope: { aoiGeoJson: AoiPolygonGeoJson; utmSrid: number },
+		excludeDates?: ReadonlySet<string>,
+	): Promise<void> {
+		const ordered = [...candidates].sort(byCleanliness);
+		for (let start = 0; start < ordered.length; start += SCL_EVAL_CONCURRENCY) {
+			const group = ordered.slice(start, start + SCL_EVAL_CONCURRENCY);
+			await Promise.all(
+				group.map(async (candidate) => {
+					const items = unchecked.get(candidate);
+					if (!items) {
+						return;
+					}
+					unchecked.delete(candidate);
+					try {
+						candidate.hazy = await this.hazeChecker({ aoiGeoJson: envelope.aoiGeoJson, utmSrid: envelope.utmSrid, items });
+					} catch {
+						// Cena que não dá para ler sai da lista, como quando a medida é feita junto com a da nuvem
+						candidates.splice(candidates.indexOf(candidate), 1);
+					}
+				}),
+			);
+			const usable = (c: SceneCandidate) => candidates.includes(c) && !c.hazy && !excludeDates?.has(c.acquiredAt.slice(0, 10));
+			if (group.some(usable)) {
+				return;
+			}
+		}
 	}
 
 	async getScenePreview(rawParams: unknown, rawQuery: unknown): Promise<{

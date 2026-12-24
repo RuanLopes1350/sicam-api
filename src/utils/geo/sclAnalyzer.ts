@@ -1,14 +1,15 @@
 import { BaseClient, BaseResponse, fromCustomClient } from 'geotiff';
-import { safeExternalFetch, type SafeFetchOptions } from '../helpers/antiSsrfHttp.js';
+import { assertSafeWhitelistedUrl, safeExternalFetch, type SafeFetchOptions } from '../helpers/antiSsrfHttp.js';
 import type { AoiPolygonGeoJson } from '../validation/caseValidation.js';
 import {
 	ensureProjDefinitions,
 	isEquivalentUtmZone,
 	projectCoords,
 } from './projRegistry.js';
+import { type RangeCache, sharedRangeCache } from './rangeCache.js';
 import { resolveGeoTiffCrs } from './tileCrs.js';
 
-class FetchBackedGeoTiffResponse extends BaseResponse {
+export class FetchBackedGeoTiffResponse extends BaseResponse {
 	private readonly res: Response;
 
 	constructor(res: Response) {
@@ -33,18 +34,52 @@ class FetchBackedGeoTiffResponse extends BaseResponse {
 	}
 }
 
+// Os pedidos que caem dentro deste começo do arquivo (o cabeçalho) são atendidos por um download só. Sem isso,
+// cada abertura faz de 6 a 12 pedidinhos, um depois do outro
+export const HEADER_BYTES = 64 * 1024;
+
 // Cliente geotiff.js blindado que passa 100% dos Range requests pela camada Anti-SSRF
 export class AntiSsrfGeoTiffClient extends BaseClient {
 	private readonly safeOptions: SafeFetchOptions;
+	private readonly cache: RangeCache | null;
 
-	constructor(url: string, safeOptions: SafeFetchOptions = {}) {
+	// Com um servidor de mentira (`fetchFn`) não se usa o cache compartilhado
+	constructor(url: string, safeOptions: SafeFetchOptions = {}, cache = safeOptions.fetchFn ? null : sharedRangeCache) {
 		super(url);
 		this.safeOptions = safeOptions;
+		this.cache = cache;
 	}
 
 	override async request(options: RequestInit = {}): Promise<BaseResponse> {
-		const response = await safeExternalFetch(this.url, options, this.safeOptions);
-		return new FetchBackedGeoTiffResponse(response);
+		const headers = options.headers as Record<string, string> | undefined;
+		const range = /^bytes=(\d+)-(\d+)$/.exec(headers?.Range ?? '');
+		if (!this.cache || !range) {
+			return this.download(options);
+		}
+		assertSafeWhitelistedUrl(this.url, this.safeOptions.allowedHosts);
+
+		const [start, end] = [Number(range[1]), Number(range[2])];
+		const inHeader = end < HEADER_BYTES;
+		const from = inHeader ? 0 : start;
+		const to = inHeader ? HEADER_BYTES - 1 : end;
+		const part = await this.cache.load(`${this.url} ${from}-${to}`, async () => {
+			// Sem o `signal` de quem pediu primeiro: outros podem estar esperando o mesmo download
+			const response = await this.download({ headers: { ...headers, Range: `bytes=${from}-${to}` } });
+			const fileSize = Number(response.getHeader('content-range')?.split('/')[1]);
+			return response.status === 206 && fileSize ? { bytes: new Uint8Array(await response.getData()), fileSize } : null;
+		});
+		if (!part) {
+			return this.download(options);
+		}
+
+		const stop = Math.min(end + 1, part.fileSize);
+		const body = new Uint8Array(part.bytes.subarray(start - from, stop - from));
+		const contentRange = { 'content-range': `bytes ${start}-${stop - 1}/${part.fileSize}` };
+		return new FetchBackedGeoTiffResponse(new Response(body, { status: 206, headers: contentRange }));
+	}
+
+	private async download(options: RequestInit): Promise<BaseResponse> {
+		return new FetchBackedGeoTiffResponse(await safeExternalFetch(this.url, options, this.safeOptions));
 	}
 }
 

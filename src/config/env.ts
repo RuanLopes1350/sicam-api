@@ -55,6 +55,8 @@ const envSchema = z.object({
 	GEO_MAX_PIXELS_GUARD: z.coerce.number().int().positive().default(8_000_000),
 	// Análises geoespaciais rodando ao mesmo tempo no worker. Em servidor compartilhado, 1 evita disputar memória.
 	WORKER_GEO_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
+	// Memória (MB) para reaproveitar pedaços de imagens já baixados; 0 desliga
+	SCENE_CACHE_MB: z.coerce.number().int().min(0).max(1024).default(96),
 	// Anos de uma série com a cena sendo escolhida ao mesmo tempo (só espera de rede)
 	SERIES_EPOCH_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(4),
 	ENGINE_VERSION: z.string().min(1).default('1.0.0'),
