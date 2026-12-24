@@ -19,3 +19,7 @@ __pycache__/
 # Segredos da implantação em servidor (gerados por deploy/gerar-segredos.sh)
 deploy/.env.prod
 deploy/secrets/
+
+# Cartas de exemplo podem ter dados pessoais: nunca vão para o git
+CARTA_IMAGEM_*.pdf
+*:Zone.Identifier
