@@ -293,6 +293,23 @@ describe('imagens avulsas de alta resolução', () => {
 		expect(result.items[0]).toMatchObject({ widthPx: 200, heightPx: 200 });
 	});
 
+	it('num lote pequeno os arquivos saem no tamanho da moldura do ano e o manifesto guarda a resolução da foto', async () => {
+		const found = { sceneId: 'L4-2021', acquiredAt: '2021-07-29', png: await png(200, 200), validPct: 100, cloudPct: 0, fusedBySicam: false, widthPx: 200, heightPx: 200, bboxUtm: insideScene };
+
+		const result = await buildHighResImages(
+			{ ...input, years: [2021], frame: { ...input.frame, widthPx: 1600, heightPx: 1600 } },
+			waybackDeps({ cbers: { findImage: async () => found } as unknown as CbersImageService }),
+		);
+
+		// 400 m de lado: 200 pixels na foto de 2 m, 1600 no arquivo
+		expect(result.items[0]).toMatchObject({ widthPx: 1600, heightPx: 1600, pixelSizeM: 0.25, nativePixelSizeM: 2 });
+		const file = (suffix: string) => result.files.find((item) => item.path === `anos/2021/2021_alta_resolucao${suffix}`)!.buffer;
+		expect(await sharp(file('.jpg')).metadata()).toMatchObject({ width: 1600, height: 1600 });
+		expect(await sharp(file('_mascara_aoi.jpg')).metadata()).toMatchObject({ width: 1600, height: 1600 });
+		// O world file acompanha o pixel menor, e o arquivo continua no mesmo lugar do mapa
+		expect(file('.jgw').toString().split('\n')[0]).toContain('0.25');
+	});
+
 	it('sem CBERS usa o Wayback, tentando um zoom menor quando o primeiro falha', async () => {
 		const result = await buildHighResImages(input, waybackDeps({
 			composeWayback: async (params) => {

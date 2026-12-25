@@ -5,8 +5,10 @@ import runController from '../src/controller/runController.js';
 // O serviço é de mentira: aqui só se confere o que o controlador faz com a requisição e a resposta
 const mocks = vi.hoisted(() => ({
 	runService: { getRasterAssetStream: vi.fn(), getRunWaybackTimeline: vi.fn(), openRunEventsStream: vi.fn() },
+	getRunSharpImage: vi.fn(),
 }));
 vi.mock('../src/service/runService.js', () => ({ default: mocks.runService }));
+vi.mock('../src/service/runSharpImageService.js', () => ({ getRunSharpImage: mocks.getRunSharpImage }));
 
 const analyst = { id: 'user-1', role: 'analyst' };
 
@@ -84,6 +86,15 @@ describe('controlador de execuções', () => {
 		await runController.getWaybackTimeline(fakeRequest(), reply);
 
 		expect(state).toMatchObject({ code: 200, body: { items: [] } });
+	});
+
+	it('imagem de 2 m: repassa os parâmetros e recusa quem não tem papel', async () => {
+		mocks.getRunSharpImage.mockResolvedValue({ image: null });
+		const { reply } = fakeReply();
+
+		await expect(runController.getSharpImage(fakeRequest(), reply)).resolves.toEqual({ image: null });
+		expect(mocks.getRunSharpImage).toHaveBeenCalledWith({ runId: 'run-1', assetType: 't0_rgb' });
+		await expect(runController.getSharpImage(fakeRequest({ authUser: undefined }), reply)).rejects.toThrow();
 	});
 
 	describe('eventos em tempo real (SSE)', () => {

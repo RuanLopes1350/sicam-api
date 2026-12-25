@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { cropSharpImage, type SharpYearImage, unionBbox } from '../src/service/seriesPackage/sharpImages.js';
+import { cropSharpImage, cropSharpImageToFrame, sharpImageJpeg, type SharpYearImage, unionBbox } from '../src/service/seriesPackage/sharpImages.js';
 
 // Imagem de 200 x 200 pixels de 2 m (400 m de lado): metade oeste vermelha e metade leste azul
 async function image(): Promise<SharpYearImage> {
@@ -48,6 +48,45 @@ describe('recorte da imagem de 2 m', () => {
 
 		expect(cropped.widthPx).toBe(1);
 		expect(cropped.heightPx).toBe(1);
+	});
+});
+
+describe('imagem de 2 m na moldura das demais imagens do ano', () => {
+	const east: [number, number, number, number] = [812_200, 8_593_600, 812_400, 8_594_000];
+
+	it('lote pequeno: é ampliada até o tamanho da moldura, sem sair como miniatura', async () => {
+		const cropped = await cropSharpImageToFrame(await image(), { bboxUtm: east, widthPx: 800, heightPx: 1600 });
+
+		expect(cropped).toMatchObject({ widthPx: 800, heightPx: 1600 });
+		expect(await sharp(cropped.png).metadata()).toMatchObject({ width: 800, height: 1600 });
+		const [red, , blue] = await pixel(cropped.png, 400, 800);
+		expect(blue).toBeGreaterThan(red!);
+	});
+
+	it('moldura com menos pixels que a foto: a imagem não é reduzida', async () => {
+		const cropped = await cropSharpImageToFrame(await image(), { bboxUtm: east, widthPx: 20, heightPx: 40 });
+
+		expect(cropped).toMatchObject({ widthPx: 100, heightPx: 200 });
+	});
+});
+
+describe('JPEG do recorte na moldura', () => {
+	const frame = { bboxUtm: [812_000, 8_593_600, 812_400, 8_594_000] as [number, number, number, number], widthPx: 800, heightPx: 800 };
+
+	it('reaproveita o arquivo do ano quando ele já tem o tamanho da moldura', async () => {
+		const yearJpeg = { jpeg: Buffer.from('arquivo do ano'), widthPx: 800, heightPx: 800 };
+
+		expect(await sharpImageJpeg({ ...(await image()), yearJpeg }, frame)).toBe(yearJpeg);
+	});
+
+	it('com outro tamanho, ou sem arquivo do ano, faz o recorte', async () => {
+		const yearJpeg = { jpeg: Buffer.from('arquivo do ano'), widthPx: 800, heightPx: 400 };
+
+		for (const source of [await image(), { ...(await image()), yearJpeg }]) {
+			const result = await sharpImageJpeg(source, frame);
+			expect(result).toMatchObject({ widthPx: 800, heightPx: 800 });
+			expect(await sharp(result.jpeg).metadata()).toMatchObject({ format: 'jpeg', width: 800, height: 800 });
+		}
 	});
 });
 

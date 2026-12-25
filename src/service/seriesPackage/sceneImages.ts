@@ -19,7 +19,7 @@ import { buildHighResImages } from '../seriesHighResImages.js';
 import { sceneDateOfYear } from '../seriesPackageFormat.js';
 import type { FileCollector } from './packageFiles.js';
 import type { Bbox, LoadedSeries, Rings } from './packageTypes.js';
-import { type SharpYearImage, unionBbox } from './sharpImages.js';
+import { sharpImageJpeg, type SharpYearImage, unionBbox } from './sharpImages.js';
 
 export type FocusMode = 'aoi' | 'contexto';
 
@@ -122,7 +122,8 @@ export async function addHighResolutionImages(
 	return highRes;
 }
 
-// Marcações do NDVI de cada comparação, sobre a cena limpa do ano final: uma com fundo e outra transparente
+// Marcações do NDVI de cada comparação: uma sobre a imagem de 2 m do ano final (sem ela, sobre a cena de 10 m do
+// cálculo) e outra transparente
 export async function addComparisonMarkings(data: LoadedSeries, images: SceneImageSet, files: FileCollector): Promise<void> {
 	for (const comparison of data.comparisons) {
 		const features: FeatureForImage[] = comparison.bundle.activeFeatures.map((feature) => ({
@@ -131,8 +132,12 @@ export async function addComparisonMarkings(data: LoadedSeries, images: SceneIma
 		}));
 		const { from, to } = comparison;
 		const base = `comparacoes/${from.year}-${to.year}/${from.year}-${to.year}`;
-		const withBackground = await renderNdviMarkingsScenePng(images.cleanByYear.get(to.year)!, images.aoiRings, features, images.frame);
-		files.addPngWithWorldFile(`${base}_marcacoes_ndvi.png`, withBackground, images.worldFile);
+		const sharpImage = images.sharpByYear.get(to.year);
+		const background = sharpImage ? await sharpImageJpeg(sharpImage, images.frame) : null;
+		// A imagem de 2 m pode ter mais pixels que a moldura (quando se pede o pixel nativo): o desenho e o world file a seguem
+		const frame = background ? { ...images.frame, widthPx: background.widthPx, heightPx: background.heightPx } : images.frame;
+		const withBackground = await renderNdviMarkingsScenePng(background?.jpeg ?? images.cleanByYear.get(to.year)!, images.aoiRings, features, frame);
+		files.addPngWithWorldFile(`${base}_marcacoes_ndvi.png`, withBackground, buildWorldFile(frame));
 		const transparent = await renderNdviMarkingsTransparentPng(features, images.frame);
 		files.addPngWithWorldFile(`${base}_marcacoes_ndvi_transparente.png`, transparent, images.worldFile);
 	}

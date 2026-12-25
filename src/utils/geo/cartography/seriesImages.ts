@@ -27,21 +27,15 @@ const MAX_SIDE_PX = 4096;
 // Lado maior mínimo sugerido para imagens exportadas: recortes pequenos (ex.: 45 px nativos) ganham ampliação suficiente para uso gráfico
 export const EXPORT_MIN_LONG_SIDE_PX = 1600;
 
-// `focusBoundsUtm`: recorta na AOI + margem (alinhado ao pixel de 10 m); null = raster inteiro (contexto)
-export async function buildSceneFrame(
-	rgbPng: Buffer,
+// Recorte (em pixels do raster) e moldura UTM da AOI com folga. Sem `focusBoundsUtm`, é o raster inteiro.
+export function focusCrop(
 	bboxUtm: [number, number, number, number],
-	utmSrid: number,
-	upscale: number,
-	focusBoundsUtm: [number, number, number, number] | null = null,
+	srcW: number,
+	srcH: number,
+	focusBoundsUtm: [number, number, number, number] | null,
 	marginFraction = 0.25,
 	minMarginM = 150,
-	minLongSidePx = 0,
-): Promise<SceneFrame> {
-	const meta = await sharp(rgbPng).metadata();
-	// Todo PNG lido pelo sharp tem largura e altura
-	const srcW = meta.width!;
-	const srcH = meta.height!;
+): { crop: SceneFrame['crop']; bboxUtm: [number, number, number, number] } {
 	const [e0, n0, e1, n1] = bboxUtm;
 	const pxE = (e1 - e0) / srcW;
 	const pxN = (n1 - n0) / srcH;
@@ -56,12 +50,26 @@ export async function buildSceneFrame(
 		const bottom = Math.min(srcH, Math.ceil((n1 - (fn0 - margin)) / pxN));
 		if (right - left >= 8 && bottom - top >= 8) crop = { left, top, width: right - left, height: bottom - top };
 	}
-	const cropBbox: [number, number, number, number] = [
-		e0 + crop.left * pxE,
-		n1 - (crop.top + crop.height) * pxN,
-		e0 + (crop.left + crop.width) * pxE,
-		n1 - crop.top * pxN,
-	];
+	return {
+		crop,
+		bboxUtm: [e0 + crop.left * pxE, n1 - (crop.top + crop.height) * pxN, e0 + (crop.left + crop.width) * pxE, n1 - crop.top * pxN],
+	};
+}
+
+// `focusBoundsUtm`: recorta na AOI + margem (alinhado ao pixel de 10 m); null = raster inteiro (contexto)
+export async function buildSceneFrame(
+	rgbPng: Buffer,
+	bboxUtm: [number, number, number, number],
+	utmSrid: number,
+	upscale: number,
+	focusBoundsUtm: [number, number, number, number] | null = null,
+	marginFraction = 0.25,
+	minMarginM = 150,
+	minLongSidePx = 0,
+): Promise<SceneFrame> {
+	const meta = await sharp(rgbPng).metadata();
+	// Todo PNG lido pelo sharp tem largura e altura
+	const { crop, bboxUtm: cropBbox } = focusCrop(bboxUtm, meta.width!, meta.height!, focusBoundsUtm, marginFraction, minMarginM);
 	// Limita o maior lado para não explodir memória
 	const longSide = Math.max(crop.width, crop.height);
 	const wanted = Math.max(upscale, upscale > 1 && minLongSidePx > 0 ? Math.ceil(minLongSidePx / longSide) : 1);
@@ -102,10 +110,10 @@ function ringsToPath(
 	return parts.join(' ');
 }
 
-const FEATURE_COLORS: Record<FeatureClass, { fill: string; stroke: string }> = {
-	deforestation: { fill: 'rgba(229,57,53,0.45)', stroke: '#B71C1C' },
-	degradation: { fill: 'rgba(251,140,0,0.45)', stroke: '#E65100' },
-	regrowth: { fill: 'rgba(0,230,118,0.40)', stroke: '#00A152' },
+const FEATURE_COLORS: Record<FeatureClass, string> = {
+	deforestation: '#FF1744',
+	degradation: '#FF9100',
+	regrowth: '#00E676',
 };
 
 function svgWrap(frame: SceneFrame, inner: string): Buffer {
@@ -130,21 +138,23 @@ function aoiMaskSvg(aoiRings4674: ReadonlyArray<ReadonlyArray<[number, number]>>
 	);
 }
 
+// Só o contorno: o preenchimento escondia o chão que a pessoa precisa conferir. O traço escuro por baixo dá contraste.
 function featuresSvg(features: readonly FeatureForImage[], frame: SceneFrame): Buffer {
-	const stroke = lineWidth(frame, 0.0025);
+	const stroke = Number(lineWidth(frame, 0.0025));
 	const body = features
 		.map((f) => {
 			const d = ringsToPath(f.geomRings4674, frame);
 			if (!d) return '';
-			const c = FEATURE_COLORS[f.featureClass];
-			return `<path d="${d}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="${stroke}" fill-rule="evenodd" stroke-linejoin="round" />`;
+			const line = (color: string, width: number, opacity: number) =>
+				`<path d="${d}" fill="none" stroke="${color}" stroke-width="${width.toFixed(1)}" stroke-opacity="${opacity}" stroke-linejoin="round" />`;
+			return line('#000000', stroke * 2, 0.65) + line(FEATURE_COLORS[f.featureClass], stroke, 1);
 		})
 		.join('');
 	return svgWrap(frame, body);
 }
 
-async function overlay(base: Buffer, svg: Buffer): Promise<Buffer> {
-	return sharp(base).composite([{ input: svg }]).png({ compressionLevel: 6 }).toBuffer();
+async function overlay(base: Buffer, svg: Buffer, compressionLevel = 6): Promise<Buffer> {
+	return sharp(base).composite([{ input: svg }]).png({ compressionLevel }).toBuffer();
 }
 
 // Cena com a máscara da AOI: fora do polígono escurecido, perímetro em amarelo (onde foi marcado)
@@ -152,24 +162,28 @@ export async function renderAoiMaskScenePng(
 	cleanPng: Buffer,
 	aoiRings4674: ReadonlyArray<ReadonlyArray<[number, number]>>,
 	frame: SceneFrame,
+	// Quem converte o resultado em JPEG usa 1: comprimir mais o PNG só gasta tempo
+	compressionLevel?: number,
 ): Promise<Buffer> {
-	return overlay(cleanPng, aoiMaskSvg(aoiRings4674, frame));
+	return overlay(cleanPng, aoiMaskSvg(aoiRings4674, frame), compressionLevel);
 }
 
 // Marcações do NDVI (desmatamento/degradação/rebrota) sobre a cena, com o perímetro da AOI
 export async function renderNdviMarkingsScenePng(
-	cleanPng: Buffer,
+	cleanImage: Buffer,
 	aoiRings4674: ReadonlyArray<ReadonlyArray<[number, number]>>,
 	features: readonly FeatureForImage[],
 	frame: SceneFrame,
 ): Promise<Buffer> {
-	const withFeatures = await overlay(cleanPng, featuresSvg(features, frame));
 	const stroke = lineWidth(frame, 0.004);
 	const aoiOutline = svgWrap(
 		frame,
 		`<path d="${ringsToPath(aoiRings4674, frame)}" fill="none" stroke="#FFD400" stroke-width="${stroke}" stroke-linejoin="round" />`,
 	);
-	return overlay(withFeatures, aoiOutline);
+	return sharp(cleanImage)
+		.composite([{ input: featuresSvg(features, frame) }, { input: aoiOutline }])
+		.png({ compressionLevel: 6 })
+		.toBuffer();
 }
 
 // Só as marcações, em PNG transparente (mesma moldura da cena limpa) para compor em editor/documento

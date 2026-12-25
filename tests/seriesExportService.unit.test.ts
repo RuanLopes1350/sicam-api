@@ -36,7 +36,11 @@ vi.mock('../src/repository/runEventsRepository.js', () => ({ default: mocks.even
 vi.mock('../src/repository/auditRepository.js', () => ({ default: mocks.audit }));
 vi.mock('../src/repository/storageRepository.js', () => ({ storageRepository: mocks.storage }));
 vi.mock('../src/service/seriesPackageBuilder.js', () => ({ buildSeriesPackage: mocks.buildSeriesPackage }));
-vi.mock('../src/service/cbersImageService.js', () => ({ default: mocks.cbers, buildCbersFrameRequest: () => ({ fake: 'request' }) }));
+vi.mock('../src/service/cbersImageService.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../src/service/cbersImageService.js')>()),
+	default: mocks.cbers,
+	buildCbersFrameRequest: () => ({ fake: 'request' }),
+}));
 vi.mock('../src/utils/validation/emissionRules.js', () => ({ assertReadyForEmission: mocks.emission, assertDetectionsReviewed: mocks.reviewed }));
 vi.mock('../src/utils/geo/cartography/plateAnnex.js', () => ({
 	listPerimeterVertices: () => [{ e: 100, n: 200 }, { e: 300, n: 400 }],

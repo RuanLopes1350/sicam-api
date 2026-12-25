@@ -8,7 +8,7 @@ import { composeWaybackUtmFramePng } from '../utils/geo/cartography/waybackPlate
 import { discoverLocalWaybackVintages, type WaybackVintageItem } from '../utils/geo/waybackClient.js';
 import cbersImageService, { buildCbersFrameRequest, type CbersImageService, type SceneDecisions } from './cbersImageService.js';
 import type { Bbox } from './seriesPackage/packageTypes.js';
-import { cropSharpImage, WAYBACK_SOURCE_LABEL, type SharpYearImage } from './seriesPackage/sharpImages.js';
+import { cropSharpImageToFrame, pixelSizeOf, WAYBACK_SOURCE_LABEL, type SharpYearImage } from './seriesPackage/sharpImages.js';
 
 // Lado maior de até 4096 px (~0,6 m/px numa moldura de 2,5 km)
 const MAX_SIDE_PX = 4096;
@@ -71,24 +71,31 @@ const DEFAULT_DEPENDENCIES: HighResDependencies = {
 	composeWayback: composeWaybackUtmFramePng,
 };
 
-// JPEG q92: fotografia de satélite em PNG passaria de 25 MB por ano sem ganho de nitidez
+// JPEG q92: fotografia de satélite em PNG passaria de 25 MB por ano sem ganho de nitidez.
+// Sem mozjpeg: ele deixa o arquivo uns 20% menor, mas leva seis vezes mais tempo.
 function toJpeg(png: Buffer): Promise<Buffer> {
-	return sharp(png).jpeg({ quality: 92, mozjpeg: true, chromaSubsampling: '4:4:4' }).toBuffer();
+	return sharp(png).jpeg({ quality: 92, chromaSubsampling: '4:4:4' }).toBuffer();
 }
 
 // Imagem, imagem com a máscara da AOI e os arquivos de georreferenciamento (.jgw) das duas
 async function buildYearFiles(year: number, png: Buffer, frame: SceneFrame, aoiRings: HighResInput['aoiRings']) {
 	const base = `anos/${year}/${year}_alta_resolucao`;
 	const worldFile = Buffer.from(buildWorldFile(frame));
-	const masked = await renderAoiMaskScenePng(png, aoiRings, frame);
+	// As duas imagens são codificadas ao mesmo tempo (o sharp usa vários núcleos)
+	const [clean, masked] = await Promise.all([toJpeg(png), renderAoiMaskScenePng(png, aoiRings, frame, 1).then(toJpeg)]);
 
 	const files: PackageFile[] = [
-		{ path: `${base}.jpg`, buffer: await toJpeg(png), mimeType: 'image/jpeg' },
+		{ path: `${base}.jpg`, buffer: clean, mimeType: 'image/jpeg' },
 		{ path: `${base}.jgw`, buffer: worldFile, mimeType: 'text/plain' },
-		{ path: `${base}_mascara_aoi.jpg`, buffer: await toJpeg(masked), mimeType: 'image/jpeg' },
+		{ path: `${base}_mascara_aoi.jpg`, buffer: masked, mimeType: 'image/jpeg' },
 		{ path: `${base}_mascara_aoi.jgw`, buffer: worldFile, mimeType: 'text/plain' },
 	];
-	return { mainFile: `${base}.jpg`, files };
+	return { mainFile: `${base}.jpg`, files, yearJpeg: { jpeg: clean, widthPx: frame.widthPx, heightPx: frame.heightPx } };
+}
+
+// Tamanho do pixel no arquivo entregue (menor que o da foto quando ela foi ampliada)
+function filePixelSizeM(frame: SceneFrame): number {
+	return Number(((frame.bboxUtm[2] - frame.bboxUtm[0]) / frame.widthPx).toFixed(3));
 }
 
 // Miniatura do lote, sem escurecer o entorno, para o analista julgar a nuvem. Amplia antes de desenhar o contorno.
@@ -140,7 +147,7 @@ async function addFromCbers(year: number, input: HighResInput, deps: HighResDepe
 	result.images.set(year, sharpImage);
 
 	// Os arquivos avulsos cobrem só a moldura das imagens avulsas
-	const cropped = await cropSharpImage(sharpImage, input.frame.bboxUtm);
+	const cropped = await cropSharpImageToFrame(sharpImage, input.frame);
 	const frame = { ...input.frame, widthPx: cropped.widthPx, heightPx: cropped.heightPx };
 	if (image.needsReview) {
 		result.pendingReviews.push({
@@ -151,7 +158,8 @@ async function addFromCbers(year: number, input: HighResInput, deps: HighResDepe
 			thumbnailPng: await buildReviewThumbnail(cropped.png, frame, input.aoiRings),
 		});
 	}
-	const { mainFile, files } = await buildYearFiles(year, cropped.png, frame, input.aoiRings);
+	const { mainFile, files, yearJpeg } = await buildYearFiles(year, cropped.png, frame, input.aoiRings);
+	sharpImage.yearJpeg = yearJpeg;
 	result.files.push(...files);
 	result.items.push({
 		year,
@@ -161,6 +169,9 @@ async function addFromCbers(year: number, input: HighResInput, deps: HighResDepe
 		acquiredAt: image.acquiredAt,
 		widthPx: cropped.widthPx,
 		heightPx: cropped.heightPx,
+		pixelSizeM: filePixelSizeM(frame),
+		// Resolução da foto: a ampliação não cria detalhe, e quem recebe o pacote precisa saber
+		nativePixelSizeM: Number(pixelSizeOf(sharpImage).toFixed(3)),
 		cloudPctEstimate: Number(image.cloudPct.toFixed(1)),
 		fusedBySicam: image.fusedBySicam,
 	});
@@ -249,9 +260,10 @@ async function addFromWayback(
 	};
 	result.images.set(year, sharpImage);
 
-	const cropped = await cropSharpImage(sharpImage, input.frame.bboxUtm);
+	const cropped = await cropSharpImageToFrame(sharpImage, input.frame);
 	const frame = { ...input.frame, widthPx: cropped.widthPx, heightPx: cropped.heightPx };
-	const { mainFile, files } = await buildYearFiles(year, cropped.png, frame, input.aoiRings);
+	const { mainFile, files, yearJpeg } = await buildYearFiles(year, cropped.png, frame, input.aoiRings);
+	sharpImage.yearJpeg = yearJpeg;
 	result.files.push(...files);
 	result.items.push({
 		year,
@@ -259,7 +271,7 @@ async function addFromWayback(
 		source: 'Esri Wayback (World Imagery)',
 		widthPx: cropped.widthPx,
 		heightPx: cropped.heightPx,
-		pixelSizeM: Number(pixelSizeM.toFixed(3)),
+		pixelSizeM: filePixelSizeM(frame),
 		tileZoom: composed.zoom,
 		wayback: {
 			releaseNum: match.vintage.releaseNum,

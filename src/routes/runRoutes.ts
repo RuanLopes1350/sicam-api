@@ -20,6 +20,7 @@ import {
 	RunIdParamsSchema,
 	RunRasterParamsSchema,
 	RunRasterQuerySchema,
+	RunSharpImageResponseSchema,
 	RunWaybackResponseSchema,
 } from '../utils/validation/runValidation.js';
 
@@ -230,5 +231,26 @@ export const runRoutes: FastifyPluginAsyncZod = async (app) => {
 			},
 		},
 		runController.getWaybackTimeline.bind(runController),
+	);
+
+	app.get(
+		'/runs/:runId/sharp-image',
+		{
+			config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+			preHandler: [requireAuth(['admin', 'analyst', 'auditor'])],
+			schema: {
+				tags: ['Runs'],
+				summary: 'Imagem de 2 m (CBERS-4A) da data mais recente da análise, para conferir e ajustar os polígonos',
+				params: RunIdParamsSchema,
+				response: {
+					200: RunSharpImageResponseSchema,
+					400: ProblemDetailsSchema,
+					401: ProblemDetailsSchema,
+					404: ProblemDetailsSchema,
+					502: ProblemDetailsSchema,
+				},
+			},
+		},
+		runController.getSharpImage.bind(runController),
 	);
 };

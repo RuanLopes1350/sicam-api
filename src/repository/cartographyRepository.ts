@@ -156,6 +156,34 @@ export class CartographyRepository {
 		}
 	}
 
+	// Só o necessário para buscar a imagem de 2 m de uma execução (a consulta do pacote traz muito mais)
+	async findRunImageContext(runId: string, db: DbExecutor = getDb()) {
+		try {
+			const [row] = await db
+				.select({
+					seriesId: analysisRuns.seriesId,
+					t1AcquiredAt: analysisRuns.t1AcquiredAt,
+					utmSrid: analysisCases.utmSrid,
+					aoiGeoJson: sql<AoiPolygonGeoJson>`(ST_AsGeoJSON(${analysisCases.aoiGeom}, 7)::jsonb - 'crs')`,
+					aoiMinUtmE: sql<number>`ST_XMin(ST_Transform(${analysisCases.aoiGeom}, ${analysisCases.utmSrid}))::float8`,
+					aoiMinUtmN: sql<number>`ST_YMin(ST_Transform(${analysisCases.aoiGeom}, ${analysisCases.utmSrid}))::float8`,
+					aoiMaxUtmE: sql<number>`ST_XMax(ST_Transform(${analysisCases.aoiGeom}, ${analysisCases.utmSrid}))::float8`,
+					aoiMaxUtmN: sql<number>`ST_YMax(ST_Transform(${analysisCases.aoiGeom}, ${analysisCases.utmSrid}))::float8`,
+				})
+				.from(analysisRuns)
+				.innerJoin(analysisCases, eq(analysisRuns.caseId, analysisCases.id))
+				.where(eq(analysisRuns.id, runId))
+				.limit(1);
+			if (!row) {
+				return null;
+			}
+			const { aoiMinUtmE, aoiMinUtmN, aoiMaxUtmE, aoiMaxUtmN, ...run } = row;
+			return { ...run, aoiBoundsUtm: [aoiMinUtmE, aoiMinUtmN, aoiMaxUtmE, aoiMaxUtmN] as [number, number, number, number] };
+		} catch (error) {
+			throw parseDatabaseError(error, 'CartographyRepository.findRunImageContext');
+		}
+	}
+
 	async findCartographyRunBundle(
 		runId: string,
 		db: DbExecutor = getDb(),

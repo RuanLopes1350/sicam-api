@@ -74,6 +74,12 @@ export interface SceneDecisions {
 
 export const NO_SCENE_DECISIONS: SceneDecisions = { approved: new Set(), rejected: new Set() };
 
+// Respostas guardadas do analista, no formato que a busca de imagem usa
+export function sceneDecisionsOf(reviews: ReadonlyArray<{ sceneId: string; decision: string | null }>): SceneDecisions {
+	const decided = (decision: 'approved' | 'rejected') => new Set(reviews.filter((row) => row.decision === decision).map((row) => row.sceneId));
+	return { approved: decided('approved'), rejected: decided('rejected') };
+}
+
 // 'auto' escolhe pela data; 'sentinel' não usa CBERS; qualquer outro valor é o identificador de uma cena
 export type MainImageChoice = string;
 

@@ -9,13 +9,13 @@ import { CBERS_FUSED_BY_SICAM_LABEL, CBERS_SOURCE_LABEL } from '../../utils/geo/
 import { fetchOsmRoads } from '../../utils/geo/osmRoadsClient.js';
 import { projectCoords } from '../../utils/geo/projRegistry.js';
 import cbersImageService, { buildCbersFrameRequest, type SceneDecisions } from '../cbersImageService.js';
-import { epochDateLabel, sceneDateOfYear, sensorLabel, toJpegBuffer } from '../seriesPackageFormat.js';
+import { epochDateLabel, sceneDateOfYear, sensorLabel } from '../seriesPackageFormat.js';
 import { buildDetectedRings } from './detectedOutline.js';
 import type { FileCollector } from './packageFiles.js';
 import type { Bbox, LoadedSeries, Sheet } from './packageTypes.js';
 import type { SceneImageSet } from './sceneImages.js';
 import type { TemporalPanels } from './temporalPanels.js';
-import { cropSharpImage, type SharpYearImage } from './sharpImages.js';
+import { sharpImageJpeg, type JpegImage, type SharpYearImage } from './sharpImages.js';
 import type { buildAutomaticAreas } from './seriesSheets.js';
 
 // Caixa em graus (oeste, sul, leste, norte) de uma caixa UTM
@@ -25,25 +25,24 @@ function utmBboxToGeographic(utmSrid: number, bbox: Bbox): Bbox {
 	return [Math.min(lonA, lonB), Math.min(latA, latB), Math.max(lonA, lonB), Math.max(latA, latB)];
 }
 
-interface MainImage {
-	png: Buffer;
-	widthPx: number;
-	heightPx: number;
+interface MainImage extends JpegImage {
 	acquiredAt: string;
 	sensor: string;
 }
 
-async function cropOf(image: SharpYearImage, bboxUtm: Bbox): Promise<MainImage> {
-	const cropped = await cropSharpImage(image, bboxUtm);
-	return { ...cropped, acquiredAt: image.acquiredAt, sensor: image.sensor };
+type MapFrame = { bboxUtm: Bbox; widthPx: number; heightPx: number };
+
+async function cropOf(image: SharpYearImage, frame: MapFrame): Promise<MainImage> {
+	const ready = await sharpImageJpeg(image, frame);
+	return { ...ready, acquiredAt: image.acquiredAt, sensor: image.sensor };
 }
 
 // Quando o ano de referência não tem imagem de 2 m limpa, o mapa usa a imagem de 2 m mais recente da série
 // (a data dela aparece na carta). Só se não houver nenhuma é que o chamador cai para a Sentinel-2.
-async function latestSharpImage(images: SceneImageSet, bboxUtm: Bbox): Promise<MainImage | null> {
+async function latestSharpImage(images: SceneImageSet, frame: MapFrame): Promise<MainImage | null> {
 	const latestYear = Math.max(...images.sharpByYear.keys());
 	const latest = images.sharpByYear.get(latestYear);
-	return latest ? cropOf(latest, bboxUtm) : null;
+	return latest ? cropOf(latest, frame) : null;
 }
 
 // Imagem de fundo do mapa principal. Na escolha automática reaproveita a de 2 m já baixada para o ano de
@@ -52,14 +51,14 @@ async function findMainImage(
 	requestedChoice: string,
 	images: SceneImageSet,
 	referenceYear: number,
-	frame: { utmSrid: number; bboxUtm: Bbox; targetDate: string },
+	frame: MapFrame & { utmSrid: number; targetDate: string },
 	decisions?: SceneDecisions,
 ): Promise<MainImage | null> {
 	// Com imagem de 2 m exigida, o fundo "Sentinel-2" (10 m, borrado) não é oferecido: vale a escolha automática
 	const choice = requestedChoice === 'sentinel' && images.requireSharp ? 'auto' : requestedChoice;
 	const downloaded = choice === 'auto' ? images.sharpByYear.get(referenceYear) : undefined;
 	if (downloaded) {
-		return cropOf(downloaded, frame.bboxUtm);
+		return cropOf(downloaded, frame);
 	}
 	const found = await cbersImageService.findImage({
 		choice,
@@ -70,15 +69,19 @@ async function findMainImage(
 		decisions,
 	});
 	if (!found) {
-		return choice === 'sentinel' ? null : latestSharpImage(images, frame.bboxUtm);
+		return choice === 'sentinel' ? null : latestSharpImage(images, frame);
 	}
-	return {
+	const chosen: SharpYearImage = {
 		png: found.png,
+		bboxUtm: frame.bboxUtm,
 		widthPx: found.widthPx,
 		heightPx: found.heightPx,
 		acquiredAt: found.acquiredAt,
 		sensor: found.fusedBySicam ? CBERS_FUSED_BY_SICAM_LABEL : CBERS_SOURCE_LABEL,
+		sceneId: found.sceneId,
+		cloudPct: found.cloudPct,
 	};
+	return cropOf(chosen, frame);
 }
 
 export async function buildMainSheetEntry(params: {
@@ -113,11 +116,13 @@ export async function buildMainSheetEntry(params: {
 	const cbersImage = await findMainImage(params.mainImageChoice, images, referenceYear, {
 		utmSrid: first.utmSrid,
 		bboxUtm: panelFrame.bboxUtm,
+		widthPx: panelFrame.widthPx,
+		heightPx: panelFrame.heightPx,
 		targetDate: sceneDateOfYear(epochs, referenceYear),
 	}, params.imageDecisions);
 	const background = cbersImage
 		? {
-				jpeg: await toJpegBuffer(cbersImage.png),
+				jpeg: cbersImage.jpeg,
 				widthPx: cbersImage.widthPx,
 				heightPx: cbersImage.heightPx,
 				sensor: cbersImage.sensor,

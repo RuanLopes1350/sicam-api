@@ -4,6 +4,7 @@ import {
 	saveIdempotencyResponse,
 } from '../middlewares/idempotency.js';
 import runService from '../service/runService.js';
+import { getRunSharpImage } from '../service/runSharpImageService.js';
 import {
 	assertAuthorizedUser,
 	assertRequiredBodyFields,
@@ -111,6 +112,12 @@ class RunController {
 
 		const timeline = await runService.getRunWaybackTimeline(request.params);
 		return reply.code(200).send(timeline);
+	}
+
+	async getSharpImage(request: FastifyRequest, _reply: FastifyReply) {
+		assertAuthorizedUser(request.authUser, ['admin', 'analyst', 'auditor']);
+		assertRequiredParams(request.params, ['runId']);
+		return getRunSharpImage(request.params);
 	}
 
 	async streamRunEvents(request: FastifyRequest, reply: FastifyReply) {

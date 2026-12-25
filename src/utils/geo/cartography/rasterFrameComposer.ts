@@ -107,7 +107,7 @@ function computeResamplePlan(params: {
 	};
 }
 
-async function clipResizedPatchIfNeeded(resizedBuf: Buffer, plan: ResamplePlan): Promise<Buffer> {
+async function clipResizedPatchIfNeeded(resizedBuf: Buffer, plan: ResamplePlan, compressionLevel?: number): Promise<Buffer> {
 	if (
 		plan.clipLeft === 0 &&
 		plan.clipTop === 0 &&
@@ -123,7 +123,7 @@ async function clipResizedPatchIfNeeded(resizedBuf: Buffer, plan: ResamplePlan):
 			width: plan.finalW,
 			height: plan.finalH,
 		})
-		.png()
+		.png({ compressionLevel })
 		.toBuffer();
 }
 
@@ -136,6 +136,8 @@ export async function composePrintFramePngDataUri(params: {
 	targetHeightPx: number;
 	// Compressão do PNG (0 a 9). Quem vai decodificar o PNG de novo (ex.: para virar JPEG) usa 1: comprimir mais só gasta tempo.
 	compressionLevel?: number;
+	// Amplia num passo só, com leve nitidez: umas seis vezes mais rápido que em etapas, com aparência quase igual
+	singleStep?: boolean;
 }): Promise<string> {
 	const meta = await sharp(params.sourcePngBuffer).metadata();
 	// Todo PNG válido informa largura e altura
@@ -175,16 +177,22 @@ export async function composePrintFramePngDataUri(params: {
 		.flatten({ background: { r: 241, g: 245, b: 249 } })
 		.ensureAlpha(1);
 
-	const resizedPatch = await progressiveResizeToPng({
-		pipeline: extractPipeline,
-		srcWidthPx: plan.srcCropW,
-		srcHeightPx: plan.srcCropH,
-		dstWidthPx: plan.patchW,
-		dstHeightPx: plan.patchH,
-		compressionLevel: params.compressionLevel ?? 6,
-	});
+	const resizedPatch = params.singleStep
+		? await extractPipeline
+				.resize(plan.patchW, plan.patchH, { kernel: sharp.kernel.lanczos3, fit: 'fill' })
+				.sharpen({ sigma: 1.5, m1: 0.7, m2: 1.5 })
+				.png({ compressionLevel: params.compressionLevel })
+				.toBuffer()
+		: await progressiveResizeToPng({
+				pipeline: extractPipeline,
+				srcWidthPx: plan.srcCropW,
+				srcHeightPx: plan.srcCropH,
+				dstWidthPx: plan.patchW,
+				dstHeightPx: plan.patchH,
+				compressionLevel: params.compressionLevel ?? 6,
+			});
 
-	const finalPatch = await clipResizedPatchIfNeeded(resizedPatch, plan);
+	const finalPatch = await clipResizedPatchIfNeeded(resizedPatch, plan, params.compressionLevel);
 
 	const composed = await canvas
 		.composite([

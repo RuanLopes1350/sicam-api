@@ -52,6 +52,23 @@ describe('imagens avulsas da série', () => {
 		expect(data[3]).toBe(0); // canto sem feição = totalmente transparente
 	});
 
+	it('a marcação é só o contorno: o chão dentro do polígono continua visível', async () => {
+		const src = await rgb();
+		const frame = await buildSceneFrame(src, BBOX, 31980, 4);
+		const toLonLat = (e: number, n: number) => projectCoords('EPSG:31980', 'EPSG:4674', e, n) as [number, number];
+		const square = [[toLonLat(800300, 8590200), toLonLat(800700, 8590200), toLonLat(800700, 8590600), toLonLat(800300, 8590600), toLonLat(800300, 8590200)]];
+		const features = [{ featureClass: 'deforestation' as const, geomRings4674: square }];
+
+		const marks = await renderNdviMarkingsScenePng(await renderCleanScenePng(src, frame), square, features, frame);
+		const layer = await renderNdviMarkingsTransparentPng(features, frame);
+
+		const pixel = async (png: Buffer, x: number, y: number) =>
+			[...(await sharp(png).ensureAlpha().extract({ left: x, top: y, width: 1, height: 1 }).raw().toBuffer())];
+		const center = [Math.round(frame.widthPx / 2), Math.round(frame.heightPx / 2)] as const;
+		expect(await pixel(marks, ...center)).toEqual([40, 120, 40, 255]);
+		expect((await pixel(layer, ...center))[3]).toBe(0);
+	});
+
 	it('anel com menos de 3 pontos (na AOI ou na feição) não gera desenho', async () => {
 		const src = await rgb();
 		const frame = await buildSceneFrame(src, BBOX, 31980, 2);

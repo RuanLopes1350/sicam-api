@@ -51,6 +51,16 @@ describe('Ajuste de vértices do polígono detectado', () => {
 		await closeRedis();
 	});
 
+	it('o editor recebe a imagem de 2 m da análise (nula com o CBERS desligado) e exige login', async () => {
+		const url = `/api/v1/runs/${runId}/sharp-image`;
+
+		const response = await app.inject({ method: 'GET', url, headers: auditor });
+		expect(response.statusCode).toBe(200);
+		expect(response.json()).toEqual({ image: null });
+		expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401);
+		expect((await app.inject({ method: 'GET', url: `/api/v1/runs/${randomUUID()}/sharp-image`, headers: analyst })).statusCode).toBe(404);
+	});
+
 	it('grava o novo contorno, recalcula área e totais e guarda o original', async () => {
 		const response = await put(bigger);
 		expect(response.statusCode).toBe(200);

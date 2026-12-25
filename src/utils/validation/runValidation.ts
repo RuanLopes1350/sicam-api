@@ -321,6 +321,21 @@ export const WaybackVintageItemSchema = z
 	})
 	.strict();
 
+export const RunSharpImageResponseSchema = z
+	.object({
+		image: z
+			.object({
+				acquiredAt: z.string(),
+				sensor: z.string(),
+				// Cantos em longitude e latitude: superior esquerdo, superior direito, inferior direito e inferior esquerdo
+				coordinates: z.array(z.tuple([z.number(), z.number()])).length(4),
+				imageDataUri: z.string(),
+			})
+			.strict()
+			.nullable(),
+	})
+	.strict();
+
 export const RunWaybackResponseSchema = z
 	.object({
 		runId: z.string().uuid(),

@@ -32,5 +32,17 @@ describe('dados da execução para a prancha (PostGIS)', () => {
 
 	it('execução inexistente devolve nulo', async () => {
 		expect(await cartographyRepository.findCartographyRunBundle('00000000-0000-4000-8000-000000000000')).toBeNull();
+		expect(await cartographyRepository.findRunImageContext('00000000-0000-4000-8000-000000000000')).toBeNull();
+	});
+
+	// A tela de ajuste precisa pedir ao INPE o mesmo recorte do pacote, então os dados têm de ser iguais
+	it('a consulta curta da imagem de 2 m traz o mesmo lote da consulta do pacote', async () => {
+		const runId = await insertReadyRun(await insertCase(LOT, 'Caso fictício da imagem'), [LOT]);
+
+		const bundle = (await cartographyRepository.findCartographyRunBundle(runId))!;
+		const context = (await cartographyRepository.findRunImageContext(runId))!;
+
+		expect(context).toMatchObject({ seriesId: null, utmSrid: bundle.utmSrid, aoiGeoJson: bundle.aoiGeoJson, aoiBoundsUtm: bundle.aoiBoundsUtm });
+		expect(context.t1AcquiredAt).toEqual(bundle.t1AcquiredAt);
 	});
 });

@@ -1,6 +1,7 @@
 // Imagem nítida de um ano (CBERS-4A de 2 m, pronta ou fundida pelo SICAM, ou Esri Wayback quando não há CBERS) usada no quadro temporal e nas pranchas.
 // A imagem é baixada uma vez numa moldura que cobre o quadro temporal e a prancha; cada uso recorta a sua parte.
 import { composePrintFramePngDataUri } from '../../utils/geo/cartography/rasterFrameComposer.js';
+import { toJpegBuffer } from '../seriesPackageFormat.js';
 import type { Bbox } from './packageTypes.js';
 
 // Rótulo de fonte das imagens do Esri Wayback (a primeira palavra vai para a legenda dos quadros)
@@ -17,6 +18,14 @@ export interface SharpYearImage {
 	acquiredAt: string;
 	sceneId: string;
 	cloudPct: number;
+	// JPEG do arquivo avulso do ano, já na moldura das imagens avulsas: o quadro temporal e o mapa principal reaproveitam
+	yearJpeg?: JpegImage;
+}
+
+export interface JpegImage {
+	jpeg: Buffer;
+	widthPx: number;
+	heightPx: number;
 }
 
 export interface CroppedImage {
@@ -26,7 +35,7 @@ export interface CroppedImage {
 }
 
 // Metros por pixel da imagem
-function pixelSizeOf(image: SharpYearImage): number {
+export function pixelSizeOf(image: SharpYearImage): number {
 	return (image.bboxUtm[2] - image.bboxUtm[0]) / image.widthPx;
 }
 
@@ -43,8 +52,27 @@ export async function cropSharpImage(image: SharpYearImage, bboxUtm: Bbox, size?
 		targetHeightPx: heightPx,
 		// Quem usa este recorte converte em JPEG logo depois: o PNG fica só de passagem
 		compressionLevel: 1,
+		// Tamanho próprio só é pedido para ampliar (ver cropSharpImageToFrame)
+		singleStep: size !== undefined,
 	});
 	return { png: Buffer.from(dataUri.slice(dataUri.indexOf(',') + 1), 'base64'), widthPx, heightPx };
+}
+
+// A imagem nítida é entregue no tamanho da moldura em que entra (o mesmo das cenas limpas do ano), nunca menor que o
+// nativo. Num lote pequeno o nativo tem poucas centenas de pixels: sem ampliar, o arquivo abre como miniatura e serrilha
+// na impressão. É só ampliação (Lanczos com leve nitidez): não cria detalhe.
+export function cropSharpImageToFrame(image: SharpYearImage, frame: { bboxUtm: Bbox; widthPx: number; heightPx: number }): Promise<CroppedImage> {
+	const nativeWidthPx = (frame.bboxUtm[2] - frame.bboxUtm[0]) / pixelSizeOf(image);
+	return cropSharpImage(image, frame.bboxUtm, nativeWidthPx < frame.widthPx ? frame : undefined);
+}
+
+// O mesmo recorte em JPEG. Quando o arquivo do ano já tem esse tamanho, ele é usado, sem ampliar a imagem de novo.
+export async function sharpImageJpeg(image: SharpYearImage, frame: { bboxUtm: Bbox; widthPx: number; heightPx: number }): Promise<JpegImage> {
+	if (image.yearJpeg?.widthPx === frame.widthPx && image.yearJpeg.heightPx === frame.heightPx) {
+		return image.yearJpeg;
+	}
+	const cropped = await cropSharpImageToFrame(image, frame);
+	return { jpeg: await toJpegBuffer(cropped.png), widthPx: cropped.widthPx, heightPx: cropped.heightPx };
 }
 
 // Menor moldura que contém as duas

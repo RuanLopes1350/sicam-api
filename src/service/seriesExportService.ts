@@ -23,7 +23,7 @@ import { assertDetectionsReviewed, assertReadyForEmission } from '../utils/valid
 import { SeriesIdParamsSchema } from '../utils/validation/seriesValidation.js';
 import { buildSeriesPackage } from './seriesPackageBuilder.js';
 import { listPerimeterVertices } from '../utils/geo/cartography/plateAnnex.js';
-import cbersImageService, { buildCbersFrameRequest } from './cbersImageService.js';
+import cbersImageService, { buildCbersFrameRequest, sceneDecisionsOf } from './cbersImageService.js';
 
 type ReviewRow = Awaited<ReturnType<typeof seriesImageReviewRepository.listBySeries>>[number];
 
@@ -204,13 +204,12 @@ export class SeriesExportService {
 		if (!issuer) throw new DomainError('ERR_RESOURCE_NOT_FOUND', 'Operador solicitante não encontrado.');
 
 		const reviews = await seriesImageReviewRepository.listBySeries(exp.seriesId);
-		const scenesDecided = (decision: 'approved' | 'rejected') => new Set(reviews.filter((row) => row.decision === decision).map((row) => row.sceneId));
 		const options = {
 			issuer: { fullName: issuer.fullName, registrationCode: issuer.registrationCode },
 			upscale: exp.upscale,
 			focus: exp.focus,
 			mainImage: exp.mainImage,
-			imageDecisions: { approved: scenesDecided('approved'), rejected: scenesDecided('rejected') },
+			imageDecisions: sceneDecisionsOf(reviews),
 			// Falha ao registrar o andamento não pode perder o pacote
 			onProgress: async (pct: number, step: string) => {
 				await onProgress?.({ pct, step }).catch((err) => logger.warn({ err, exportId }, 'Andamento do pacote não registrado.'));

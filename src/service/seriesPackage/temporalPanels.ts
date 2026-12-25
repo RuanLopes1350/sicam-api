@@ -17,7 +17,7 @@ import { epochDateLabel, anchorPanelTitle, numberOrNull, sensorLabel, sha256, to
 import type { FileCollector } from './packageFiles.js';
 import type { LoadedSeries } from './packageTypes.js';
 import { focusBoundsFor, type FocusMode, type SceneImageSet } from './sceneImages.js';
-import { cropSharpImage } from './sharpImages.js';
+import { sharpImageJpeg } from './sharpImages.js';
 
 export interface TemporalPanels {
 	// Moldura dos painéis (a das imagens avulsas, ou uma de 2x quando aquela é nativa)
@@ -104,9 +104,9 @@ export async function buildTemporalPanels(
 		let label = `${sensorLabel(epoch?.provider ?? null).split(' ')[0]} · ${analysisDate}`;
 		let subLabel = forestCoverPct === null ? undefined : `Mata na AOI ${formatAreaPtBr(forestCoverPct, 0)}%`;
 		if (sharpImage) {
-			const cropped = await cropSharpImage(sharpImage, panelFrame.bboxUtm);
-			jpg = await toJpegBuffer(cropped.png);
-			shown = { widthPx: cropped.widthPx, heightPx: cropped.heightPx };
+			const ready = await sharpImageJpeg(sharpImage, panelFrame);
+			jpg = ready.jpeg;
+			shown = { widthPx: ready.widthPx, heightPx: ready.heightPx };
 			label = `${sharpImage.sensor.split(' ')[0]} · ${toBrazilianDate(sharpImage.acquiredAt)}`;
 			subLabel = forestCoverPct === null ? undefined : `Mata na AOI ${formatAreaPtBr(forestCoverPct, 0)}% (Sentinel-2, ${analysisDate})`;
 		} else {
