@@ -63,6 +63,7 @@ export const auditActionEnum = pgEnum('audit_action', [
 	'series_export_downloaded',
 	'series_image_reviewed',
 	'branding_updated',
+	'assessment_recorded',
 ]);
 
 export type UserRole = (typeof userRoleEnum.enumValues)[number];

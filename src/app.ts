@@ -16,6 +16,7 @@ import { auditRoutes } from './routes/auditRoutes.js';
 import { authRoutes } from './routes/authRoutes.js';
 import { caseRoutes } from './routes/caseRoutes.js';
 import { exportRoutes } from './routes/exportRoutes.js';
+import { assessmentRoutes } from './routes/assessmentRoutes.js';
 import { runRoutes } from './routes/runRoutes.js';
 import { seriesRoutes } from './routes/seriesRoutes.js';
 import { sceneRoutes } from './routes/sceneRoutes.js';
@@ -67,6 +68,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 			await v1.register(caseRoutes);
 			await v1.register(sceneRoutes);
 			await v1.register(runRoutes);
+			await v1.register(assessmentRoutes);
 			await v1.register(seriesRoutes);
 			await v1.register(exportRoutes);
 			await v1.register(auditRoutes);

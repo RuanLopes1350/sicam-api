@@ -8,3 +8,4 @@ export * from './features.js';
 export * from './artifacts.js';
 export * from './audit.js';
 export * from './branding.js';
+export * from './assessments.js';

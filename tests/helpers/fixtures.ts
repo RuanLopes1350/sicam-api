@@ -56,8 +56,15 @@ export async function insertCase(aoi: AoiPolygonGeoJson, title = 'Caso de teste'
 	return rows[0]!.id;
 }
 
+// Parâmetros e cenas gravados na execução; o banco não deixa mudar depois de criada
+export interface RunOverrides {
+	algorithmParams?: object;
+	t0StacMetadata?: object;
+	t1StacMetadata?: object;
+}
+
 // Cria uma execução em processamento (ainda sem feições nem rasters)
-export async function insertProcessingRun(caseId: string): Promise<string> {
+export async function insertProcessingRun(caseId: string, overrides: RunOverrides = {}): Promise<string> {
 	const runId = randomUUID();
 	await query(
 		`
@@ -68,20 +75,25 @@ export async function insertProcessingRun(caseId: string): Promise<string> {
       preset_name, algorithm_params, engine_version, executed_by
     )
     SELECT $1::uuid, $2::uuid, COALESCE(MAX(version), 0) + 1, 'vectorizing',
-      'aws_earth_search', 'sentinel-2-l2a', ARRAY['T0'], '2024-08-14', 0, '{}',
-      'aws_earth_search', 'sentinel-2-l2a', ARRAY['T1'], '2026-08-19', 0, '{}',
-      'TECHNICAL_STANDARD', '{}', 'teste',
+      'aws_earth_search', 'sentinel-2-l2a', ARRAY['T0'], '2024-08-14', 0, $3::jsonb,
+      'aws_earth_search', 'sentinel-2-l2a', ARRAY['T1'], '2026-08-19', 0, $4::jsonb,
+      'TECHNICAL_STANDARD', $5::jsonb, 'teste',
       (SELECT id FROM users WHERE email = 'analista@sicam.gov.br')
     FROM analysis_runs WHERE case_id = $2::uuid
     `,
-		[runId, caseId],
+		[runId, caseId, overrides.t0StacMetadata ?? {}, overrides.t1StacMetadata ?? {}, overrides.algorithmParams ?? {}],
 	);
 	return runId;
 }
 
 // Cria uma execução em processamento e grava as feições pelo mesmo método que o worker usa
-export async function insertReadyRun(caseId: string, polygons: AoiPolygonGeoJson[]): Promise<string> {
-	const runId = await insertProcessingRun(caseId);
+// A classe de uma feição não muda depois de gravada: quem precisa de outra informa em `classes`, na mesma ordem
+export async function insertReadyRun(
+	caseId: string,
+	polygons: AoiPolygonGeoJson[],
+	overrides: RunOverrides & { classes?: Array<'deforestation' | 'degradation'> } = {},
+): Promise<string> {
+	const runId = await insertProcessingRun(caseId, overrides);
 
 	await withTransaction(async (tx) => {
 		await runRepository.completeRunInTransaction(
@@ -92,8 +104,8 @@ export async function insertReadyRun(caseId: string, polygons: AoiPolygonGeoJson
 				aoiTotalPixels: 10_000,
 				cloudMaskedPixels: 0,
 				rasters: [],
-				features: polygons.map((geomGeoJson) => ({
-					featureClass: 'deforestation' as const,
+				features: polygons.map((geomGeoJson, index) => ({
+					featureClass: overrides.classes?.[index] ?? ('deforestation' as const),
 					geomGeoJson,
 					pixelCount: 100,
 					meanNdviT0: 0.8,
